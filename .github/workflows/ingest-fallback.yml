@@ -1,0 +1,155 @@
+name: Ingest Fallback (Path B)
+
+# Path A (Cloudflare Worker Cron Trigger) passed Stage 0 verification and runs
+# natively on the Cloudflare edge. This workflow is kept as a manual fallback
+# (workflow_dispatch only) in case BCA ever blocks Cloudflare edge IPs.
+# To activate on a schedule, uncomment the `schedule:` block below.
+on:
+  workflow_dispatch:
+  # schedule:
+  #   - cron: "*/15 1-10 * * 1-5"
+  #   - cron: "0 12,18,23 * * 1-5"
+
+concurrency:
+  group: ingest-fallback
+  cancel-in-progress: false
+
+jobs:
+  ingest-bca:
+    name: Fetch BCA & POST to /internal/ingest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
+      INGEST_URL: https://kurs-api-id.wilsondharmazou.workers.dev/internal/ingest
+      BCA_KURS_URL: https://www.bca.co.id/en/informasi/kurs
+    steps:
+      - name: Validate secrets
+        shell: bash
+        run: |
+          if [ -z "$INGEST_SECRET" ]; then
+            echo "::error::INGEST_SECRET repository secret is required for fallback ingestion."
+            exit 1
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Fetch BCA HTML and forward normalized rates
+        shell: bash
+        run: |
+          node --input-type=module <<'EOF'
+          const bcaUrl = process.env.BCA_KURS_URL;
+          const ingestUrl = process.env.INGEST_URL;
+          const secret = process.env.INGEST_SECRET;
+
+          function parseNumberLocale(raw) {
+            const cleaned = raw.replace(/\s+/g, "").trim();
+            if (!cleaned || cleaned === "-") return null;
+            const lastComma = cleaned.lastIndexOf(",");
+            const lastDot = cleaned.lastIndexOf(".");
+            let normalized = cleaned;
+            if (lastComma > lastDot) {
+              normalized = cleaned.replace(/\./g, "").replace(",", ".");
+            } else {
+              normalized = cleaned.replace(/,/g, "");
+            }
+            const value = Number(normalized);
+            if (!Number.isFinite(value) || value <= 0) return null;
+            return value;
+          }
+
+          const MONTHS = {
+            jan: 0, january: 0,
+            feb: 1, february: 1,
+            mar: 2, march: 2,
+            apr: 3, april: 3,
+            may: 4,
+            jun: 5, june: 5,
+            jul: 6, july: 6,
+            aug: 7, august: 7,
+            sep: 8, september: 8,
+            oct: 9, october: 9,
+            nov: 10, november: 10,
+            dec: 11, december: 11,
+          };
+
+          function parseWibTimestamp(raw) {
+            const m = raw.match(/(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})\s*\/?\s*(\d{1,2}):(\d{2})\s*WIB/i);
+            if (!m) return null;
+            const month = MONTHS[m[2].toLowerCase()];
+            if (month === undefined) return null;
+            const utcMs = Date.UTC(Number(m[3]), month, Number(m[1]), Number(m[4]) - 7, Number(m[5]), 0, 0);
+            return new Date(utcMs).toISOString();
+          }
+
+          const res = await fetch(bcaUrl, {
+            signal: AbortSignal.timeout(15_000),
+            headers: {
+              "User-Agent": "Mozilla/5.0 (compatible; kurs-api-id-fallback/1.0; +https://kurs-api-id.wilsondharmazou.workers.dev)",
+              "Accept": "text/html,application/xhtml+xml",
+              "Accept-Language": "en-US,en;q=0.9",
+            },
+          });
+
+          if (!res.ok) {
+            throw new Error(`BCA returned HTTP ${res.status}`);
+          }
+
+          const html = await res.text();
+          if (/cf-chl-|challenge-platform|just a moment\.\.\./i.test(html)) {
+            throw new Error("BCA returned a WAF challenge page");
+          }
+
+          const headerMatch = html.match(/e-Rate[\s\S]*?<span[^>]*a-text-micro[^>]*>([\s\S]*?)<\/span>/i);
+          const sourceUpdatedAt = headerMatch ? parseWibTimestamp(headerMatch[1]) : null;
+
+          const rowRegex = /<tr[^>]*class="[^"]*m-table-body-row[^"]*"[^>]*code="([A-Z]{3})"[^>]*>([\s\S]*?)<\/tr>/gi;
+          const cellRegex = /<td[^>]*rate-type="(eRate|TTCounter|BankNotes)-(buy|sell)"[^>]*>[\s\S]*?<p[^>]*>([\s\S]*?)<\/p>/gi;
+          const tierMap = { eRate: "e_rate", TTCounter: "tt_counter", BankNotes: "bank_notes" };
+
+          const rates = [];
+          let rowMatch;
+          while ((rowMatch = rowRegex.exec(html)) !== null) {
+            const currency = rowMatch[1].toUpperCase();
+            const rowHtml = rowMatch[2];
+            const buckets = {
+              e_rate: { buy: null, sell: null },
+              tt_counter: { buy: null, sell: null },
+              bank_notes: { buy: null, sell: null },
+            };
+            cellRegex.lastIndex = 0;
+            let cellMatch;
+            while ((cellMatch = cellRegex.exec(rowHtml)) !== null) {
+              const tier = tierMap[cellMatch[1]];
+              const side = cellMatch[2];
+              buckets[tier][side] = parseNumberLocale(cellMatch[3].replace(/<[^>]+>/g, ""));
+            }
+            for (const [rateType, pair] of Object.entries(buckets)) {
+              rates.push({ currency, rateType, buy: pair.buy, sell: pair.sell });
+            }
+          }
+
+          if (rates.length < 30) {
+            throw new Error(`Parsed too few rate rows: ${rates.length}`);
+          }
+
+          const payload = { bankCode: "bca", sourceUpdatedAt, rates };
+          const postRes = await fetch(ingestUrl, {
+            method: "POST",
+            signal: AbortSignal.timeout(15_000),
+            headers: {
+              "Authorization": `Bearer ${secret}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(payload),
+          });
+
+          const text = await postRes.text();
+          console.log(`Ingest HTTP ${postRes.status}: ${text}`);
+          if (!postRes.ok) {
+            throw new Error(`Ingest endpoint failed with HTTP ${postRes.status}`);
+          }
+          EOF
