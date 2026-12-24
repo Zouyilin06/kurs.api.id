@@ -2,10 +2,68 @@ import { runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getCurrentRates } from "../src/db/rates-repo";
+import {
+  getNextPollIntervalMs,
+  isWibMarketHours,
+} from "../src/ingest/poller-do";
 // @ts-expect-error Vite ?raw import for captured HTML fixture
 import fixtureHtmlRaw from "./fixtures/bca-en-kurs.html?raw";
 
 const fixtureHtml = fixtureHtmlRaw as string;
+
+describe("WIB market-hours polling helpers", () => {
+  const cases: Array<{
+    label: string;
+    iso: string;
+    marketHours: boolean;
+    intervalMs: number;
+  }> = [
+    {
+      label: "Mon 08:00 WIB",
+      iso: "2026-12-28T01:00:00Z",
+      marketHours: true,
+      intervalMs: 10_000,
+    },
+    {
+      label: "Fri 17:59 WIB",
+      iso: "2026-12-25T10:59:00Z",
+      marketHours: true,
+      intervalMs: 10_000,
+    },
+    {
+      label: "Fri 18:00 WIB",
+      iso: "2026-12-25T11:00:00Z",
+      marketHours: false,
+      intervalMs: 300_000,
+    },
+    {
+      label: "Mon 07:59 WIB",
+      iso: "2026-12-28T00:59:00Z",
+      marketHours: false,
+      intervalMs: 300_000,
+    },
+    {
+      label: "Sat 10:00 WIB",
+      iso: "2026-12-26T03:00:00Z",
+      marketHours: false,
+      intervalMs: 300_000,
+    },
+    {
+      label: "Sun 14:00 WIB",
+      iso: "2026-12-27T07:00:00Z",
+      marketHours: false,
+      intervalMs: 300_000,
+    },
+  ];
+
+  for (const c of cases) {
+    it(`${c.label} -> marketHours=${c.marketHours}, interval=${c.intervalMs}`, () => {
+      const nowMs = Date.parse(c.iso);
+      expect(isWibMarketHours(nowMs)).toBe(c.marketHours);
+      expect(getNextPollIntervalMs(nowMs)).toBe(c.intervalMs);
+    });
+  }
+});
 
 describe("BcaPollerDO continuous 10s alarm poller", () => {
   const originalFetch = globalThis.fetch;
@@ -49,7 +107,10 @@ describe("BcaPollerDO continuous 10s alarm poller", () => {
 
     const status = await stub.getStatus();
     expect(status.running).toBe(true);
-    expect(status.intervalMs).toBe(10_000);
+    expect(status.activeIntervalMs).toBe(10_000);
+    expect(status.offHoursIntervalMs).toBe(300_000);
+    expect(typeof status.marketHours).toBe("boolean");
+    expect(status.intervalMs).toBe(status.marketHours ? 10_000 : 300_000);
 
     await stub.stop();
     const stopped = await stub.getStatus();
@@ -118,6 +179,11 @@ describe("BcaPollerDO continuous 10s alarm poller", () => {
     const recoveredStatus = await stub.getStatus();
     expect(recoveredStatus.backoffMs).toBe(0);
     expect(recoveredStatus.lastStatus).toBe("changed");
-    expect(recoveredStatus.intervalMs).toBe(10_000);
+    expect(recoveredStatus.activeIntervalMs).toBe(10_000);
+    expect(recoveredStatus.offHoursIntervalMs).toBe(300_000);
+    expect(typeof recoveredStatus.marketHours).toBe("boolean");
+    expect(recoveredStatus.intervalMs).toBe(
+      recoveredStatus.marketHours ? 10_000 : 300_000,
+    );
   });
 });

@@ -10,6 +10,7 @@ import {
   listBanks,
 } from "../db/rates-repo";
 import { openApiSpec } from "../docs/openapi";
+import type { PollerStatus } from "../ingest/poller-do";
 import { resolveCurrencyAlias } from "./aliases";
 import { withEdgeCache } from "./cache";
 
@@ -365,14 +366,7 @@ export function createApiRouter(): Hono<{ Bindings: Env }> {
         };
       }
 
-      let poller: {
-        running: boolean;
-        nextAlarmAt: number | null;
-        intervalMs: number;
-        backoffMs: number;
-        lastTickAt: string | null;
-        lastStatus: string | null;
-      } | null = null;
+      let poller: PollerStatus | null = null;
       if ((c.env.INGEST_MODE as string) === "do_alarm" && c.env.BCA_POLLER) {
         const stub = c.env.BCA_POLLER.getByName("bca");
         await stub.ensureRunning();

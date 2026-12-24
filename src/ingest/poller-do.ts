@@ -2,15 +2,35 @@ import { DurableObject } from "cloudflare:workers";
 import { runBankIngest } from "./runner";
 
 const MIN_POLL_INTERVAL_MS = 10_000;
+export const OFF_HOURS_POLL_INTERVAL_MS = 300_000;
 const MIN_SNAPSHOT_INTERVAL_MS = 60_000;
 const MIN_HEARTBEAT_INTERVAL_MS = 60_000;
 const PRUNE_INTERVAL_MS = 3_600_000;
 const BLOCK_BACKOFF_STEPS_MS = [30_000, 60_000, 300_000] as const;
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+export function isWibMarketHours(nowMs: number): boolean {
+  const wib = new Date(nowMs + WIB_OFFSET_MS);
+  const day = wib.getUTCDay();
+  const hour = wib.getUTCHours();
+  return day >= 1 && day <= 5 && hour >= 8 && hour <= 17;
+}
+
+export function getNextPollIntervalMs(
+  nowMs: number,
+  activeIntervalMs = MIN_POLL_INTERVAL_MS,
+  offHoursIntervalMs = OFF_HOURS_POLL_INTERVAL_MS,
+): number {
+  return isWibMarketHours(nowMs) ? activeIntervalMs : offHoursIntervalMs;
+}
 
 export interface PollerStatus {
   running: boolean;
   nextAlarmAt: number | null;
   intervalMs: number;
+  marketHours: boolean;
+  activeIntervalMs: number;
+  offHoursIntervalMs: number;
   backoffMs: number;
   lastTickAt: string | null;
   lastStatus: string | null;
@@ -78,10 +98,19 @@ export class BcaPollerDO extends DurableObject<Env> {
   async getStatus(): Promise<PollerStatus> {
     const nextAlarmAt = await this.ctx.storage.getAlarm();
     const enabled = this.getState("enabled") !== "0";
+    const baseIntervalMs = this.getBaseIntervalMs();
+    const nowMs = Date.now();
     return {
       running: enabled && nextAlarmAt !== null,
       nextAlarmAt,
-      intervalMs: this.getBaseIntervalMs(),
+      intervalMs: getNextPollIntervalMs(
+        nowMs,
+        baseIntervalMs,
+        OFF_HOURS_POLL_INTERVAL_MS,
+      ),
+      marketHours: isWibMarketHours(nowMs),
+      activeIntervalMs: baseIntervalMs,
+      offHoursIntervalMs: OFF_HOURS_POLL_INTERVAL_MS,
       backoffMs: this.getNumberState("backoff_ms") ?? 0,
       lastTickAt: this.getState("last_tick_at"),
       lastStatus: this.getState("last_status"),
@@ -94,7 +123,12 @@ export class BcaPollerDO extends DurableObject<Env> {
     }
 
     const baseIntervalMs = this.getBaseIntervalMs();
-    let nextDelayMs = baseIntervalMs;
+    const scheduledIntervalMs = getNextPollIntervalMs(
+      Date.now(),
+      baseIntervalMs,
+      OFF_HOURS_POLL_INTERVAL_MS,
+    );
+    let nextDelayMs = scheduledIntervalMs;
 
     try {
       const nowMs = Date.now();
@@ -126,19 +160,23 @@ export class BcaPollerDO extends DurableObject<Env> {
             this.setState("last_prune_at_ms", String(nowMs));
           }
         }
-        nextDelayMs = baseIntervalMs;
+        nextDelayMs = scheduledIntervalMs;
       } else if (result.reason === "blocked_403") {
         const blocks = (this.getNumberState("consecutive_blocks") ?? 0) + 1;
         const stepIdx = Math.min(blocks - 1, BLOCK_BACKOFF_STEPS_MS.length - 1);
         const backoffMs = BLOCK_BACKOFF_STEPS_MS[stepIdx] ?? 300_000;
+        const effectiveBackoffMs = Math.max(backoffMs, scheduledIntervalMs);
         this.setState("last_status", result.reason);
         this.setState("consecutive_blocks", String(blocks));
-        this.setState("backoff_ms", String(backoffMs));
-        nextDelayMs = backoffMs;
+        this.setState("backoff_ms", String(effectiveBackoffMs));
+        nextDelayMs = effectiveBackoffMs;
       } else {
         this.setState("last_status", result.reason);
-        const errDelay = (result.consecutiveFailures ?? 0) >= 3 ? 20_000 : baseIntervalMs;
-        this.setState("backoff_ms", errDelay > baseIntervalMs ? String(errDelay) : "0");
+        const errDelay =
+          (result.consecutiveFailures ?? 0) >= 3
+            ? Math.max(20_000, scheduledIntervalMs)
+            : scheduledIntervalMs;
+        this.setState("backoff_ms", errDelay > scheduledIntervalMs ? String(errDelay) : "0");
         nextDelayMs = errDelay;
       }
     } catch (err) {
@@ -151,7 +189,7 @@ export class BcaPollerDO extends DurableObject<Env> {
           message: err instanceof Error ? err.message : String(err),
         }),
       );
-      nextDelayMs = baseIntervalMs;
+      nextDelayMs = scheduledIntervalMs;
     } finally {
       if (this.getState("enabled") !== "0") {
         await this.ctx.storage.setAlarm(Date.now() + nextDelayMs);
