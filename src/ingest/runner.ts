@@ -7,6 +7,7 @@ import {
   getCurrentRates,
   recordFailedScrape,
   recordSuccessfulScrape,
+  type RecordSuccessOptions,
   type TriggerSource,
 } from "../db/rates-repo";
 
@@ -23,7 +24,10 @@ export type RunBankIngestResult =
       ok: true;
       bankCode: string;
       status: "changed" | "unchanged";
+      writtenRates: number;
       writtenSnapshots: number;
+      loggedRun: boolean;
+      persistedDb: boolean;
       payloadHash: string;
       ratesCount: number;
       sourceUpdatedAt: string | null;
@@ -72,6 +76,7 @@ export async function runBankIngest(
   env: Env,
   bankCode: string,
   triggerSource: TriggerSource,
+  options?: Omit<RecordSuccessOptions, "previousRates">,
 ): Promise<RunBankIngestResult> {
   const normalizedBankCode = bankCode.trim().toLowerCase();
   const adapter = getAdapter(normalizedBankCode);
@@ -119,26 +124,36 @@ export async function runBankIngest(
     };
   }
 
-  const persisted = await recordSuccessfulScrape(env.DB, result, triggerSource);
-  console.log(
-    JSON.stringify({
-      event: "ingest_complete",
-      bank_code: normalizedBankCode,
-      trigger_source: triggerSource,
-      status: persisted.status,
-      rates_count: result.rates.length,
-      written_snapshots: persisted.writtenSnapshots,
-      payload_hash: result.payloadHash,
-      source_updated_at: result.sourceUpdatedAt,
-      warnings_count: result.warnings.length,
-    }),
-  );
+  const persisted = await recordSuccessfulScrape(env.DB, result, triggerSource, {
+    ...options,
+    previousRates: previousRows,
+  });
+
+  if (persisted.status === "changed" || persisted.loggedRun) {
+    console.log(
+      JSON.stringify({
+        event: "ingest_complete",
+        bank_code: normalizedBankCode,
+        trigger_source: triggerSource,
+        status: persisted.status,
+        rates_count: result.rates.length,
+        written_rates: persisted.writtenRates,
+        written_snapshots: persisted.writtenSnapshots,
+        payload_hash: result.payloadHash,
+        source_updated_at: result.sourceUpdatedAt,
+        warnings_count: result.warnings.length,
+      }),
+    );
+  }
 
   return {
     ok: true,
     bankCode: normalizedBankCode,
     status: persisted.status,
+    writtenRates: persisted.writtenRates,
     writtenSnapshots: persisted.writtenSnapshots,
+    loggedRun: persisted.loggedRun,
+    persistedDb: persisted.persistedDb,
     payloadHash: result.payloadHash,
     ratesCount: result.rates.length,
     sourceUpdatedAt: result.sourceUpdatedAt,

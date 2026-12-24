@@ -112,19 +112,38 @@ app.onError((err, c) => {
   );
 });
 
+export { BcaPollerDO } from "./ingest/poller-do";
+
 export default {
   fetch: app.fetch,
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    if ((env.INGEST_MODE as string) !== "cf_cron") {
-      console.log(
-        JSON.stringify({
-          event: "cron_skipped",
-          cron: controller.cron,
-          ingest_mode: env.INGEST_MODE,
+    const mode = env.INGEST_MODE as string;
+    if (mode === "do_alarm") {
+      const stub = env.BCA_POLLER.getByName("bca");
+      ctx.waitUntil(
+        stub.ensureRunning().then((state) => {
+          console.log(
+            JSON.stringify({
+              event: "poller_watchdog",
+              cron: controller.cron,
+              started: state.started,
+              next_alarm_at: new Date(state.nextAlarmAt).toISOString(),
+            }),
+          );
         }),
       );
       return;
     }
-    ctx.waitUntil(runBankIngest(env, "bca", "cf_cron"));
+    if (mode === "cf_cron") {
+      ctx.waitUntil(runBankIngest(env, "bca", "cf_cron"));
+      return;
+    }
+    console.log(
+      JSON.stringify({
+        event: "cron_skipped",
+        cron: controller.cron,
+        ingest_mode: mode,
+      }),
+    );
   },
 } satisfies ExportedHandler<Env>;

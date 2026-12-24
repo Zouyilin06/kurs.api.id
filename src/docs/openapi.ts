@@ -8,8 +8,16 @@ export const openApiSpec = {
   },
   servers: [
     {
+      url: "https://api.cekkurs.my.id",
+      description: "Production API (Custom Domain)",
+    },
+    {
+      url: "https://cekkurs.my.id",
+      description: "Production Dashboard & API (Custom Domain)",
+    },
+    {
       url: "https://kurs-api-id.wilsondharmazou.workers.dev",
-      description: "Production (Cloudflare Workers)",
+      description: "Production (workers.dev fallback)",
     },
   ],
   tags: [

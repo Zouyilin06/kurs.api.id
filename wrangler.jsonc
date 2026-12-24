@@ -5,6 +5,10 @@
   "compatibility_date": "2026-11-17",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
+  "routes": [
+    { "pattern": "cekkurs.my.id", "custom_domain": true },
+    { "pattern": "api.cekkurs.my.id", "custom_domain": true }
+  ],
   "observability": {
     "enabled": true,
     "logs": {
@@ -29,15 +33,26 @@
       "migrations_dir": "migrations"
     }
   ],
-  "triggers": {
-    "crons": [
-      "*/10 1-10 * * MON-FRI",
-      "0 12,18,23 * * MON-FRI",
-      "0 2,10 * * SAT,SUN"
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BCA_POLLER",
+        "class_name": "BcaPollerDO"
+      }
     ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BcaPollerDO"]
+    }
+  ],
+  "triggers": {
+    "crons": ["*/5 * * * *"]
   },
   "vars": {
     "BCA_KURS_URL": "https://www.bca.co.id/en/informasi/kurs",
-    "INGEST_MODE": "cf_cron"
+    "INGEST_MODE": "do_alarm",
+    "POLL_INTERVAL_MS": "10000"
   }
 }

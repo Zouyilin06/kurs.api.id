@@ -2,7 +2,7 @@
 (() => {
   "use strict";
 
-  const POLL_INTERVAL_MS = 60_000;
+  const POLL_INTERVAL_MS = 10_000;
   const ALERT_COOLDOWN_MS = 15 * 60 * 1000;
   const DEFAULT_CURRENCY = "CNH";
   const DEFAULT_OFFSET = -9;
@@ -354,7 +354,7 @@
 
     if (state.ratesByCurrency.size > 0) {
       pill.classList.add("status-fresh");
-      label.textContent = "Fresh";
+      label.textContent = "Live · 10s";
       return;
     }
 
@@ -438,8 +438,13 @@
       }
 
       // Update header time & disclaimer
-      const displayTime = state.meta?.source_updated_at || state.meta?.fetched_at;
-      $("last-updated-wib").textContent = formatWib(displayTime);
+      const fetchedTime = state.meta?.fetched_at || state.meta?.source_updated_at;
+      const sourceTime = state.meta?.source_updated_at;
+      const updatedEl = $("last-updated-wib");
+      updatedEl.textContent = formatWib(fetchedTime, true);
+      if (sourceTime) {
+        updatedEl.title = `BCA board updated: ${formatWib(sourceTime)}`;
+      }
       if (state.meta?.disclaimer) {
         $("footer-disclaimer").textContent =
           state.meta.disclaimer + " Alerts run locally in this browser tab.";

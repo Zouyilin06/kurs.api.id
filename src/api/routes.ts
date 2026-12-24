@@ -365,11 +365,26 @@ export function createApiRouter(): Hono<{ Bindings: Env }> {
         };
       }
 
+      let poller: {
+        running: boolean;
+        nextAlarmAt: number | null;
+        intervalMs: number;
+        backoffMs: number;
+        lastTickAt: string | null;
+        lastStatus: string | null;
+      } | null = null;
+      if ((c.env.INGEST_MODE as string) === "do_alarm" && c.env.BCA_POLLER) {
+        const stub = c.env.BCA_POLLER.getByName("bca");
+        await stub.ensureRunning();
+        poller = await stub.getStatus();
+      }
+
       return Response.json(
         {
           ok: true,
           status: degraded ? "degraded" : "ok",
           db: "ok",
+          poller,
           banks: bankStatuses,
         },
         {
@@ -418,7 +433,7 @@ export function createApiRouter(): Hono<{ Bindings: Env }> {
           ),
         );
       },
-      { maxAgeSeconds: 60, swrSeconds: 300 },
+      { maxAgeSeconds: 30, swrSeconds: 120 },
     );
   });
 
@@ -476,7 +491,7 @@ export function createApiRouter(): Hono<{ Bindings: Env }> {
 
         return okResponse(rows, meta);
       },
-      { maxAgeSeconds: 60, swrSeconds: 300, etag },
+      { maxAgeSeconds: 5, swrSeconds: 15, etag },
     );
   });
 
@@ -574,7 +589,7 @@ export function createApiRouter(): Hono<{ Bindings: Env }> {
           meta,
         );
       },
-      { maxAgeSeconds: 60, swrSeconds: 300, etag },
+      { maxAgeSeconds: 5, swrSeconds: 15, etag },
     );
   });
 
@@ -669,7 +684,7 @@ export function createApiRouter(): Hono<{ Bindings: Env }> {
           meta,
         );
       },
-      { maxAgeSeconds: 60, swrSeconds: 300, etag },
+      { maxAgeSeconds: 15, swrSeconds: 60, etag },
     );
   });
 

@@ -3,7 +3,7 @@ import { isWafChallengeHtml, parseBcaHtmlStreamWithMeta } from "./parser";
 import { computePayloadHash, validateRates } from "./validator";
 
 export const DEFAULT_BCA_KURS_URL = "https://www.bca.co.id/en/informasi/kurs";
-const FETCH_TIMEOUT_MS = 10_000;
+const FETCH_TIMEOUT_MS = 8_000;
 
 export interface BcaAdapterOptions {
   sourceUrl?: string;
@@ -37,7 +37,7 @@ export class BcaAdapter implements BankAdapter {
           "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
           "Cache-Control": "no-cache",
           "User-Agent":
-            "Mozilla/5.0 (compatible; kurs-api-id/0.1; +https://kurs-api-id.wilsondharmazou.workers.dev)",
+            "Mozilla/5.0 (compatible; cekkurs-my-id/0.2; +https://cekkurs.my.id)",
         },
       });
     } catch (err) {

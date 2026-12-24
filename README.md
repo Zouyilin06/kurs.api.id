@@ -2,10 +2,11 @@
 
 Serverless Bank BCA (and multi-bank Indonesian) FX rate tracker, dashboard, and public-ready REST API running on **Cloudflare Workers + D1**.
 
-**Live URL:** https://kurs-api-id.wilsondharmazou.workers.dev  
-**Interactive Docs:** https://kurs-api-id.wilsondharmazou.workers.dev/docs  
-**OpenAPI 3.1 Spec:** https://kurs-api-id.wilsondharmazou.workers.dev/openapi.json  
-**Health Check:** https://kurs-api-id.wilsondharmazou.workers.dev/health
+**Live Dashboard:** https://cekkurs.my.id  
+**API Base URL:** https://api.cekkurs.my.id (fallback: https://kurs-api-id.wilsondharmazou.workers.dev)  
+**Interactive Docs:** https://cekkurs.my.id/docs  
+**OpenAPI 3.1 Spec:** https://api.cekkurs.my.id/openapi.json  
+**Health Check:** https://cekkurs.my.id/health
 
 > **Disclaimer:** This service publishes indicative snapshots parsed from public bank rate pages. It is unofficial and is not affiliated with, endorsed by, or sponsored by PT Bank Central Asia Tbk. Always verify final execution rates directly in myBCA / KlikBCA before transacting.
 
@@ -19,8 +20,8 @@ Serverless Bank BCA (and multi-bank Indonesian) FX rate tracker, dashboard, and 
 - **myBCA offset estimation:** Pass `?offset_idr=-9` to estimate effective transaction rates alongside the published website rate.
 - **Deduplicated historical snapshots:** Identical payloads are hashed with SHA-256 and skipped in `rate_snapshots`, keeping D1 storage lean and history charts accurate.
 - **Anomaly & sanity guards:** Zod validation rejects malformed quotes, wide spreads (`>= 25%`), missing anchor currencies (`USD`, `SGD`, `CNH`), and single-tick jumps `> 10%` while preserving the last known good rates.
-- **Edge caching & ETags:** `Cache-Control: public, max-age=60, stale-while-revalidate=300` with `If-None-Match` → `304 Not Modified`.
-- **Zero-build dashboard at `/`:** Fintech dark/light UI with pinned `CNH` hero card, myBCA offset input, dashboard-only target price alerts (Browser Notification + subtle chime), inline SVG history chart (`24h | 7d | 30d`), bidirectional converter, and sortable currency board.
+- **Edge caching & ETags:** `Cache-Control: public, max-age=5, stale-while-revalidate=15` on live rate endpoints (`15s` on history, `30s` on banks) with `If-None-Match` → `304 Not Modified`.
+- **Zero-build dashboard at `/`:** Fintech dark/light UI with pinned `CNH` hero card, myBCA offset input, dashboard-only target price alerts (Browser Notification + subtle chime), inline SVG history chart (`24h | 7d | 30d`), bidirectional converter, sortable currency board, and **10s live auto-refresh**.
 
 ---
 
@@ -105,7 +106,8 @@ print("Estimated CNH:", payload["data"]["result"])
 
 - **Runtime:** Cloudflare Workers (`compatibility_date: 2026-11-17`, `nodejs_compat`) with Static Assets (`./public`).
 - **Database:** Cloudflare D1 (`kurs-api-id-db`) storing `banks`, `current_rates`, `rate_snapshots`, `scrape_runs`, and future-ready `alert_rules`, `alert_events`, `api_keys`.
-- **Path A — Cloudflare Cron (`cf_cron`, active default):** Stage 0 verified that Cloudflare edge receives HTTP 200 directly from BCA. The Worker's `scheduled()` handler runs every 10 minutes during WIB business hours (`Mon–Fri 08:00–17:59 WIB`), plus off-hours and weekend checks, streaming HTML through native `HTMLRewriter`.
+- **Continuous 10s Poller (`do_alarm`, active default):** A SQLite-backed Durable Object (`BcaPollerDO`, Free Plan eligible) continuously scrapes BCA every **10 seconds** via Durable Object Alarms (`setAlarm(Date.now() + 10_000)`), streaming HTML through a CPU-optimized `HTMLRewriter` parser. Per-row diff upserts write only changed currencies to `current_rates`, while `rate_snapshots` and unchanged heartbeats are throttled to 60s to stay safely within D1 Free Plan limits. On `403`/`429`/WAF responses, it adaptively backs off (`30s → 60s → 300s`) and snaps back to `10s` on recovery.
+- **Self-healing Watchdog:** A 5-minute Cron Trigger (`*/5 * * * *`) and `GET /health` call `ensureRunning()` on `BcaPollerDO` so polling auto-starts immediately after deploy and self-heals if an alarm is ever cleared.
 - **Path B — GitHub Actions Fallback (`gha_ingest`, manual):** `.github/workflows/ingest-fallback.yml` (`workflow_dispatch` only by default) fetches BCA HTML from a GitHub Actions runner and `POST`s normalized quotes to `/internal/ingest` authenticated with `INGEST_SECRET` using SHA-256 + `crypto.subtle.timingSafeEqual`.
 - **Health state machine:** Failed scrapes never overwrite `current_rates`. `banks.health` transitions `healthy` → `degraded` (1–2 consecutive failures) → `failing` (≥ 3 consecutive failures).
 

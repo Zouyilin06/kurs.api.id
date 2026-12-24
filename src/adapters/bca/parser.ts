@@ -342,9 +342,9 @@ export async function parseBcaHtmlStreamWithMeta(response: Response): Promise<Pa
         }
       },
     })
-    .on("body", {
+    .on("h1, div.cf-error-details, div#challenge-running, div.cf-chl-bypass, script#challenge-platform", {
       text(chunk) {
-        if (textSample.length < 2048) {
+        if (textSample.length < 1024) {
           textSample += chunk.text;
         }
       },
@@ -402,8 +402,13 @@ export async function parseBcaHtmlStreamWithMeta(response: Response): Promise<Pa
       },
     });
 
-  // Drive streaming transform without buffering the whole HTML string in memory
-  await rewriter.transform(response).arrayBuffer();
+  // Drive streaming transform without buffering the whole HTML response in memory
+  const transformed = rewriter.transform(response);
+  if (transformed.body) {
+    await transformed.body.pipeTo(new WritableStream());
+  } else {
+    await transformed.arrayBuffer();
+  }
 
   if (positionalFallbackCurrencies.length > 0) {
     warnings.push(

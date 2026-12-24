@@ -1,6 +1,26 @@
 import type { RateType, ScrapeFailure, ScrapeSuccess } from "../adapters/types";
 
-export type TriggerSource = "cf_cron" | "gha_ingest" | "manual";
+export type TriggerSource = "cf_cron" | "do_alarm" | "gha_ingest" | "manual";
+
+export interface RecordSuccessOptions {
+  previousRates?: CurrentRateRow[];
+  /** Only write rate_snapshots if lastSnapshotAtMs is null or (now - lastSnapshotAtMs) >= minSnapshotIntervalMs. Default 0 (always write on change). */
+  minSnapshotIntervalMs?: number;
+  lastSnapshotAtMs?: number | null;
+  /** On unchanged scrapes, skip DB write if lastHeartbeatAtMs is within minHeartbeatIntervalMs. Default 0 (always write). */
+  minHeartbeatIntervalMs?: number;
+  lastHeartbeatAtMs?: number | null;
+  /** Whether to prune >30d scrape_runs on this call. Default true. */
+  pruneOldRuns?: boolean;
+}
+
+export interface RecordSuccessResult {
+  status: "changed" | "unchanged";
+  writtenRates: number;
+  writtenSnapshots: number;
+  loggedRun: boolean;
+  persistedDb: boolean;
+}
 
 export interface BankRow {
   code: string;
@@ -162,12 +182,59 @@ export async function recordSuccessfulScrape(
   db: D1Database,
   result: ScrapeSuccess,
   triggerSource: TriggerSource,
-): Promise<{ status: "changed" | "unchanged"; writtenSnapshots: number }> {
+  options?: RecordSuccessOptions,
+): Promise<RecordSuccessResult> {
   const bank = await getBankStatus(db, result.bankCode);
   const isChanged = !bank || bank.last_payload_hash !== result.payloadHash;
   const finishedAt = new Date().toISOString();
+  const nowMs = Date.parse(result.fetchedAt);
+  const refNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const status: "changed" | "unchanged" = isChanged ? "changed" : "unchanged";
   const lastChangedAt = isChanged ? result.fetchedAt : (bank?.last_changed_at ?? result.fetchedAt);
+
+  const minHeartbeatMs = options?.minHeartbeatIntervalMs ?? 0;
+  const lastHeartbeatAtMs = options?.lastHeartbeatAtMs ?? null;
+  const heartbeatDue =
+    minHeartbeatMs <= 0 ||
+    lastHeartbeatAtMs === null ||
+    refNowMs - lastHeartbeatAtMs >= minHeartbeatMs;
+
+  if (!isChanged && !heartbeatDue) {
+    return {
+      status: "unchanged",
+      writtenRates: 0,
+      writtenSnapshots: 0,
+      loggedRun: false,
+      persistedDb: false,
+    };
+  }
+
+  const prevRows = options?.previousRates;
+  let ratesToWrite = result.rates;
+  if (isChanged && prevRows && prevRows.length > 0) {
+    const prevMap = new Map<string, CurrentRateRow>();
+    for (const row of prevRows) {
+      prevMap.set(`${row.currency}:${row.rate_type}`, row);
+    }
+    ratesToWrite = result.rates.filter((rate) => {
+      const prev = prevMap.get(`${rate.currency}:${rate.rateType}`);
+      return !prev || prev.buy !== rate.buy || prev.sell !== rate.sell;
+    });
+  }
+
+  const minSnapshotMs = options?.minSnapshotIntervalMs ?? 0;
+  const lastSnapshotAtMs = options?.lastSnapshotAtMs ?? null;
+  const isInitialSeed = !prevRows || prevRows.length === 0;
+  const snapshotDue =
+    isChanged &&
+    ratesToWrite.length > 0 &&
+    (isInitialSeed ||
+      minSnapshotMs <= 0 ||
+      lastSnapshotAtMs === null ||
+      refNowMs - lastSnapshotAtMs >= minSnapshotMs);
+
+  const shouldLogRun = (isChanged && snapshotDue) || !isChanged || minHeartbeatMs <= 0;
+  const shouldPrune = options?.pruneOldRuns ?? true;
   const cutoffIso = getRetentionCutoffIso(finishedAt);
 
   const stmts: D1PreparedStatement[] = [
@@ -194,7 +261,10 @@ export async function recordSuccessfulScrape(
       ),
   ];
 
-  if (isChanged) {
+  let writtenRates = 0;
+  let writtenSnapshots = 0;
+
+  if (isChanged && ratesToWrite.length > 0) {
     const upsertRateStmt = db.prepare(
       `INSERT INTO current_rates (bank_code, currency, rate_type, buy, sell, source_updated_at, fetched_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -204,12 +274,14 @@ export async function recordSuccessfulScrape(
          source_updated_at = excluded.source_updated_at,
          fetched_at = excluded.fetched_at`,
     );
-    const insertSnapshotStmt = db.prepare(
-      `INSERT INTO rate_snapshots (bank_code, currency, rate_type, buy, sell, source_updated_at, recorded_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    );
+    const insertSnapshotStmt = snapshotDue
+      ? db.prepare(
+          `INSERT INTO rate_snapshots (bank_code, currency, rate_type, buy, sell, source_updated_at, recorded_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+      : null;
 
-    for (const rate of result.rates) {
+    for (const rate of ratesToWrite) {
       stmts.push(
         upsertRateStmt.bind(
           result.bankCode,
@@ -221,50 +293,61 @@ export async function recordSuccessfulScrape(
           result.fetchedAt,
         ),
       );
-      stmts.push(
-        insertSnapshotStmt.bind(
-          result.bankCode,
-          rate.currency,
-          rate.rateType,
-          rate.buy,
-          rate.sell,
-          result.sourceUpdatedAt,
-          result.fetchedAt,
-        ),
-      );
+      writtenRates += 1;
+      if (insertSnapshotStmt) {
+        stmts.push(
+          insertSnapshotStmt.bind(
+            result.bankCode,
+            rate.currency,
+            rate.rateType,
+            rate.buy,
+            rate.sell,
+            result.sourceUpdatedAt,
+            result.fetchedAt,
+          ),
+        );
+        writtenSnapshots += 1;
+      }
     }
   }
 
-  stmts.push(
-    db
-      .prepare(
-        `INSERT INTO scrape_runs (
-           bank_code, trigger_source, started_at, finished_at, status,
-           http_status, rates_count, payload_hash, error_reason, error_message
-         )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
-      )
-      .bind(
-        result.bankCode,
-        triggerSource,
-        result.fetchedAt,
-        finishedAt,
-        status,
-        200,
-        result.rates.length,
-        result.payloadHash,
-      ),
-  );
+  if (shouldLogRun) {
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO scrape_runs (
+             bank_code, trigger_source, started_at, finished_at, status,
+             http_status, rates_count, payload_hash, error_reason, error_message
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+        )
+        .bind(
+          result.bankCode,
+          triggerSource,
+          result.fetchedAt,
+          finishedAt,
+          status,
+          200,
+          result.rates.length,
+          result.payloadHash,
+        ),
+    );
+  }
 
-  stmts.push(
-    db.prepare(`DELETE FROM scrape_runs WHERE started_at < ?`).bind(cutoffIso),
-  );
+  if (shouldPrune) {
+    stmts.push(
+      db.prepare(`DELETE FROM scrape_runs WHERE started_at < ?`).bind(cutoffIso),
+    );
+  }
 
   await db.batch(stmts);
 
   return {
     status,
-    writtenSnapshots: isChanged ? result.rates.length : 0,
+    writtenRates,
+    writtenSnapshots,
+    loggedRun: shouldLogRun,
+    persistedDb: true,
   };
 }
 
