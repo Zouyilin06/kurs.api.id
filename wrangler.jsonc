@@ -1,0 +1,43 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "kurs-api-id",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-24",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/v1/*", "/internal/*", "/health", "/docs", "/openapi.json"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kurs-api-id-db",
+      "database_id": "8ba20b79-e5a2-4572-87eb-0024e8f9ae14",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/10 1-10 * * 1-5",
+      "0 12,18,23 * * 1-5",
+      "0 2,10 * * 6,0"
+    ]
+  },
+  "vars": {
+    "BCA_KURS_URL": "https://www.bca.co.id/en/informasi/kurs",
+    "INGEST_MODE": "cf_cron"
+  }
+}

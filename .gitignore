@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.dev.vars
+.env
+.env.*
+dist/
+coverage/
+*.log
+.DS_Store
+Thumbs.db

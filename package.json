@@ -1,0 +1,27 @@
+{
+  "name": "kurs-api-id",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Serverless Bank BCA (and multi-bank Indonesian) FX rate tracker and public-ready REST API on Cloudflare Workers + D1.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "types": "wrangler types",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "db:migrate:local": "wrangler d1 migrations apply kurs-api-id-db --local",
+    "db:migrate:remote": "wrangler d1 migrations apply kurs-api-id-db --remote"
+  },
+  "dependencies": {
+    "hono": "^4.10.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.8.0",
+    "@types/node": "^22.14.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.0",
+    "wrangler": "4.160.1"
+  }
+}
