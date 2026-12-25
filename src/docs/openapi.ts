@@ -1,10 +1,10 @@
 export const openApiSpec = {
   openapi: "3.1.0",
   info: {
-    title: "kurs.api.id — Bank BCA & Indonesian FX Rate API",
-    version: "0.1.0",
+    title: "cekkurs.my.id — Indonesian Multi-Bank FX Rate API",
+    version: "0.5.0",
     description:
-      "Indicative foreign exchange rate snapshots parsed from public bank rate pages (starting with Bank BCA). Unofficial and not affiliated with PT Bank Central Asia Tbk.",
+      "Indicative foreign exchange rate snapshots parsed from public bank rate pages (Bank BCA, CIMB Niaga, and OCBC Indonesia). Supports cross-bank comparison, historical snapshots, currency alias resolution, optional API keys, and tiered rate limiting. Unofficial and not affiliated with any listed bank.",
   },
   servers: [
     {
@@ -24,6 +24,7 @@ export const openApiSpec = {
     { name: "System", description: "Health and service status" },
     { name: "Banks", description: "Supported banks and sync health" },
     { name: "Rates", description: "Current and historical FX rates" },
+    { name: "Compare", description: "Cross-bank FX rate comparison" },
     { name: "Convert", description: "Currency conversion calculator" },
   ],
   paths: {
@@ -57,6 +58,100 @@ export const openApiSpec = {
           },
           "500": {
             description: "Database or internal error",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
+        },
+      },
+    },
+    "/status.json": {
+      get: {
+        tags: ["System"],
+        summary: "Public multi-bank service status (JSON)",
+        description:
+          "Returns overall operational status, WIB market-hours state, per-bank 24-hour uptime statistics, poller status, and recent scrape runs.",
+        responses: {
+          "200": {
+            description: "Status payload",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/StatusPayload" },
+              },
+            },
+          },
+        },
+      },
+    },
+    "/v1/compare/{currency}": {
+      get: {
+        tags: ["Compare"],
+        summary: "Compare a currency across all enabled banks",
+        description:
+          "Returns normalized quotes across all active banks with currency alias resolution (e.g., RMB matches BCA/OCBC CNH and CIMB CNY), highlighting best_sell (lowest sell) and best_buy (highest buy).",
+        parameters: [
+          {
+            name: "currency",
+            in: "path",
+            required: true,
+            schema: { type: "string", example: "RMB" },
+          },
+          {
+            name: "type",
+            in: "query",
+            required: false,
+            schema: {
+              type: "string",
+              enum: ["best", "e_rate", "tt_counter", "bank_notes"],
+              default: "best",
+            },
+            description:
+              "Use 'best' to pick each bank's primary digital tier (e_rate -> tt_counter -> bank_notes), or filter to a specific tier.",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "Cross-bank comparison payload",
+            headers: {
+              "X-RateLimit-Limit": { schema: { type: "integer" } },
+              "X-RateLimit-Remaining": { schema: { type: "integer" } },
+              "X-RateLimit-Reset": { schema: { type: "integer" } },
+              "X-RateLimit-Tier": { schema: { type: "string" } },
+            },
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    ok: { type: "boolean", example: true },
+                    data: { $ref: "#/components/schemas/CompareResult" },
+                    meta: { $ref: "#/components/schemas/Meta" },
+                  },
+                },
+              },
+            },
+          },
+          "304": { description: "Not Modified" },
+          "400": {
+            description: "Invalid rate type",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
+          "404": {
+            description: "Currency not found for any enabled bank",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
+          "429": {
+            description: "Rate limit exceeded",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
@@ -388,7 +483,63 @@ export const openApiSpec = {
     },
   },
   components: {
+    securitySchemes: {
+      ApiKeyAuth: {
+        type: "apiKey",
+        in: "header",
+        name: "X-API-Key",
+        description:
+          "Optional API key (format: kk_live_...) for higher tiered rate limits. Anonymous requests default to 60 req/min per IP.",
+      },
+    },
     schemas: {
+      CompareBankEntry: {
+        type: "object",
+        properties: {
+          bank_code: { type: "string", example: "bca" },
+          bank_name: { type: "string", example: "Bank Central Asia" },
+          currency: { type: "string", example: "CNH" },
+          requested_currency: { type: "string", example: "RMB" },
+          aliased: { type: "boolean" },
+          rate_type: { $ref: "#/components/schemas/RateType" },
+          buy: { type: ["number", "null"] },
+          sell: { type: ["number", "null"] },
+          spread: { type: ["number", "null"] },
+          source_updated_at: { type: ["string", "null"], format: "date-time" },
+          fetched_at: { type: "string", format: "date-time" },
+          stale: { type: "boolean" },
+        },
+      },
+      CompareResult: {
+        type: "object",
+        properties: {
+          requested_currency: { type: "string", example: "RMB" },
+          type: { type: "string", example: "best" },
+          banks_compared: { type: "integer", example: 3 },
+          best_sell: { type: ["object", "null"] },
+          best_buy: { type: ["object", "null"] },
+          sell_spread_across_banks: { type: ["number", "null"] },
+          rates: {
+            type: "array",
+            items: { $ref: "#/components/schemas/CompareBankEntry" },
+          },
+        },
+      },
+      StatusPayload: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean", example: true },
+          service: { type: "string", example: "cekkurs.my.id" },
+          overall_status: {
+            type: "string",
+            enum: ["operational", "degraded", "outage"],
+          },
+          market_hours_wib: { type: "boolean" },
+          generated_at: { type: "string", format: "date-time" },
+          banks: { type: "array", items: { type: "object" } },
+          recent_runs: { type: "array", items: { type: "object" } },
+        },
+      },
       RateType: {
         type: "string",
         enum: ["e_rate", "tt_counter", "bank_notes"],

@@ -9,6 +9,50 @@ const PRUNE_INTERVAL_MS = 3_600_000;
 const BLOCK_BACKOFF_STEPS_MS = [30_000, 60_000, 300_000] as const;
 const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
 
+export interface BankPollSchedule {
+  activeIntervalMs: number;
+  offHoursIntervalMs: number;
+  minSnapshotIntervalMs: number;
+  minHeartbeatIntervalMs: number;
+}
+
+export function getBankPollSchedule(
+  bankCode: string,
+  bcaPollIntervalEnv?: string,
+): BankPollSchedule {
+  const normalized = bankCode.trim().toLowerCase();
+  switch (normalized) {
+    case "bca": {
+      const parsed = Number(bcaPollIntervalEnv);
+      const activeIntervalMs =
+        Number.isFinite(parsed) && parsed >= MIN_POLL_INTERVAL_MS
+          ? Math.floor(parsed)
+          : MIN_POLL_INTERVAL_MS;
+      return {
+        activeIntervalMs,
+        offHoursIntervalMs: OFF_HOURS_POLL_INTERVAL_MS,
+        minSnapshotIntervalMs: 60_000,
+        minHeartbeatIntervalMs: 60_000,
+      };
+    }
+    case "cimb":
+    case "ocbc":
+      return {
+        activeIntervalMs: 120_000,
+        offHoursIntervalMs: 900_000,
+        minSnapshotIntervalMs: 120_000,
+        minHeartbeatIntervalMs: 300_000,
+      };
+    default:
+      return {
+        activeIntervalMs: 180_000,
+        offHoursIntervalMs: 900_000,
+        minSnapshotIntervalMs: 180_000,
+        minHeartbeatIntervalMs: 300_000,
+      };
+  }
+}
+
 export function isWibMarketHours(nowMs: number): boolean {
   const wib = new Date(nowMs + WIB_OFFSET_MS);
   const day = wib.getUTCDay();
@@ -25,6 +69,7 @@ export function getNextPollIntervalMs(
 }
 
 export interface PollerStatus {
+  bankCode: string;
   running: boolean;
   nextAlarmAt: number | null;
   intervalMs: number;
@@ -71,15 +116,15 @@ export class BcaPollerDO extends DurableObject<Env> {
     return Number.isFinite(num) ? num : null;
   }
 
-  private getBaseIntervalMs(): number {
-    const parsed = Number(this.env.POLL_INTERVAL_MS);
-    if (!Number.isFinite(parsed) || parsed < MIN_POLL_INTERVAL_MS) {
-      return MIN_POLL_INTERVAL_MS;
-    }
-    return Math.floor(parsed);
+  private getBankCode(): string {
+    return this.getState("bank_code") ?? "bca";
   }
 
-  async ensureRunning(): Promise<{ started: boolean; nextAlarmAt: number }> {
+  async ensureRunning(bankCode?: string): Promise<{ started: boolean; nextAlarmAt: number }> {
+    const normalizedBankCode = bankCode
+      ? bankCode.trim().toLowerCase()
+      : this.getBankCode();
+    this.setState("bank_code", normalizedBankCode);
     this.setState("enabled", "1");
     const existing = await this.ctx.storage.getAlarm();
     if (existing !== null) {
@@ -98,19 +143,21 @@ export class BcaPollerDO extends DurableObject<Env> {
   async getStatus(): Promise<PollerStatus> {
     const nextAlarmAt = await this.ctx.storage.getAlarm();
     const enabled = this.getState("enabled") !== "0";
-    const baseIntervalMs = this.getBaseIntervalMs();
+    const bankCode = this.getBankCode();
+    const schedule = getBankPollSchedule(bankCode, this.env.POLL_INTERVAL_MS);
     const nowMs = Date.now();
     return {
+      bankCode,
       running: enabled && nextAlarmAt !== null,
       nextAlarmAt,
       intervalMs: getNextPollIntervalMs(
         nowMs,
-        baseIntervalMs,
-        OFF_HOURS_POLL_INTERVAL_MS,
+        schedule.activeIntervalMs,
+        schedule.offHoursIntervalMs,
       ),
       marketHours: isWibMarketHours(nowMs),
-      activeIntervalMs: baseIntervalMs,
-      offHoursIntervalMs: OFF_HOURS_POLL_INTERVAL_MS,
+      activeIntervalMs: schedule.activeIntervalMs,
+      offHoursIntervalMs: schedule.offHoursIntervalMs,
       backoffMs: this.getNumberState("backoff_ms") ?? 0,
       lastTickAt: this.getState("last_tick_at"),
       lastStatus: this.getState("last_status"),
@@ -122,11 +169,12 @@ export class BcaPollerDO extends DurableObject<Env> {
       return;
     }
 
-    const baseIntervalMs = this.getBaseIntervalMs();
+    const bankCode = this.getBankCode();
+    const schedule = getBankPollSchedule(bankCode, this.env.POLL_INTERVAL_MS);
     const scheduledIntervalMs = getNextPollIntervalMs(
       Date.now(),
-      baseIntervalMs,
-      OFF_HOURS_POLL_INTERVAL_MS,
+      schedule.activeIntervalMs,
+      schedule.offHoursIntervalMs,
     );
     let nextDelayMs = scheduledIntervalMs;
 
@@ -137,10 +185,10 @@ export class BcaPollerDO extends DurableObject<Env> {
       const lastPruneAtMs = this.getNumberState("last_prune_at_ms");
       const shouldPrune = lastPruneAtMs === null || nowMs - lastPruneAtMs >= PRUNE_INTERVAL_MS;
 
-      const result = await runBankIngest(this.env, "bca", "do_alarm", {
-        minSnapshotIntervalMs: MIN_SNAPSHOT_INTERVAL_MS,
+      const result = await runBankIngest(this.env, bankCode, "do_alarm", {
+        minSnapshotIntervalMs: schedule.minSnapshotIntervalMs,
         lastSnapshotAtMs,
-        minHeartbeatIntervalMs: MIN_HEARTBEAT_INTERVAL_MS,
+        minHeartbeatIntervalMs: schedule.minHeartbeatIntervalMs,
         lastHeartbeatAtMs,
         pruneOldRuns: shouldPrune,
       });

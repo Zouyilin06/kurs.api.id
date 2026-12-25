@@ -1,7 +1,15 @@
-const BANK_CURRENCY_ALIASES: Record<string, Record<string, string>> = {
+export const BANK_CURRENCY_ALIASES: Record<string, Record<string, string>> = {
   bca: {
     RMB: "CNH",
     CNY: "CNH",
+  },
+  ocbc: {
+    RMB: "CNH",
+    CNY: "CNH",
+  },
+  cimb: {
+    RMB: "CNY",
+    CNH: "CNY",
   },
 };
 

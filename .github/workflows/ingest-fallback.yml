@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 5
     env:
       INGEST_SECRET: ${{ secrets.INGEST_SECRET }}
-      INGEST_URL: https://kurs-api-id.wilsondharmazou.workers.dev/internal/ingest
+      INGEST_URL: https://api.cekkurs.my.id/internal/ingest
       BCA_KURS_URL: https://www.bca.co.id/en/informasi/kurs
     steps:
       - name: Validate secrets
@@ -88,7 +88,7 @@ jobs:
           const res = await fetch(bcaUrl, {
             signal: AbortSignal.timeout(15_000),
             headers: {
-              "User-Agent": "Mozilla/5.0 (compatible; kurs-api-id-fallback/1.0; +https://kurs-api-id.wilsondharmazou.workers.dev)",
+              "User-Agent": "Mozilla/5.0 (compatible; kurs-api-id-fallback/1.0; +https://cekkurs.my.id)",
               "Accept": "text/html,application/xhtml+xml",
               "Accept-Language": "en-US,en;q=0.9",
             },

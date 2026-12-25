@@ -1,89 +1,94 @@
-# kurs.api.id
+# kurs.api.id (cekkurs.my.id)
 
-Serverless Bank BCA (and multi-bank Indonesian) FX rate tracker, dashboard, and public-ready REST API running on **Cloudflare Workers + D1**.
+Serverless multi-bank Indonesian FX rate tracker, cross-bank comparison dashboard, and public-ready REST API running on **Cloudflare Workers + D1 + SQLite Durable Objects**.
 
 **Live Dashboard:** https://cekkurs.my.id  
 **API Base URL:** https://api.cekkurs.my.id (fallback: https://kurs-api-id.wilsondharmazou.workers.dev)  
+**Service Status:** https://cekkurs.my.id/status (JSON: https://cekkurs.my.id/status.json)  
 **Interactive Docs:** https://cekkurs.my.id/docs  
 **OpenAPI 3.1 Spec:** https://api.cekkurs.my.id/openapi.json  
 **Health Check:** https://cekkurs.my.id/health
 
-> **Disclaimer:** This service publishes indicative snapshots parsed from public bank rate pages. It is unofficial and is not affiliated with, endorsed by, or sponsored by PT Bank Central Asia Tbk. Always verify final execution rates directly in myBCA / KlikBCA before transacting.
+> **Disclaimer:** This service publishes indicative snapshots parsed from public bank rate pages. It is unofficial and is not affiliated with, endorsed by, or sponsored by PT Bank Central Asia Tbk, PT Bank CIMB Niaga Tbk, PT Bank OCBC NISP Tbk, or any listed bank. Always verify final execution rates directly in your bank's app before transacting.
+
+---
+
+## Supported Banks
+
+| Code | Bank | Primary Tier | Currencies | RMB Code | Market-Hours Poll |
+| :--- | :--- | :--- | :---: | :---: | :---: |
+| `bca` | Bank Central Asia | `e_rate` (+ `tt_counter`, `bank_notes`) | 18 | `CNH` | 10s (5m off-hours) |
+| `cimb` | Bank CIMB Niaga | `e_rate` (OCTO digital) | 15 | `CNY` | 2m (15m off-hours) |
+| `ocbc` | Bank OCBC Indonesia | `tt_counter` (+ `bank_notes`) | 11 | `CNH` | 2m (15m off-hours) |
+
+Currency aliases resolve automatically per bank (`RMB` and `CNY` → `CNH` for `bca`/`ocbc`; `RMB` and `CNH` → `CNY` for `cimb`).
+
+> **Note on WAF-blocked banks:** During empirical HTTP probes, Mandiri, BRI, Permata, Danamon, Maybank, Panin, and Mega returned HTTP `403`, BNI/BSI/BTN returned Incapsula bot challenges, and Bank Indonesia timed out (>35s). This project **never bypasses WAFs or CAPTCHAs** and only integrates banks whose official public endpoints return clean HTTP `200` data.
 
 ---
 
 ## Features
 
-- **Real-time BCA coverage** for all 18 currencies (`USD`, `SGD`, `EUR`, `AUD`, `DKK`, `SEK`, `CAD`, `CHF`, `NZD`, `GBP`, `HKD`, `JPY`, `SAR`, `CNH`, `MYR`, `THB`, `KRW`, `AED`).
-- **All 3 rate tiers:** `e_rate`, `tt_counter`, and `bank_notes` (`0.00` unquoted cells normalized to `null`).
-- **Currency alias resolution:** `RMB` and `CNY` resolve automatically to `CNH` for BCA while preserving `requested_currency`.
-- **myBCA offset estimation:** Pass `?offset_idr=-9` to estimate effective transaction rates alongside the published website rate.
-- **Deduplicated historical snapshots:** Identical payloads are hashed with SHA-256 and skipped in `rate_snapshots`, keeping D1 storage lean and history charts accurate.
-- **Anomaly & sanity guards:** Zod validation rejects malformed quotes, wide spreads (`>= 25%`), missing anchor currencies (`USD`, `SGD`, `CNH`), and single-tick jumps `> 10%` while preserving the last known good rates.
-- **Edge caching & ETags:** `Cache-Control: public, max-age=5, stale-while-revalidate=15` on live rate endpoints (`15s` on history, `30s` on banks) with `If-None-Match` → `304 Not Modified`.
-- **Zero-build dashboard at `/`:** Fintech dark/light UI with pinned `CNH` hero card, myBCA offset input, dashboard-only target price alerts (Browser Notification + subtle chime), inline SVG history chart (`24h | 7d | 30d`), bidirectional converter, sortable currency board, and **10s live auto-refresh**.
+- **Real-time multi-bank tracking** with per-bank SQLite Durable Object pollers (`BcaPollerDO` keyed via `getByName(bankCode)`) and WIB market-hours scheduling (Mon–Fri `08:00–17:59 WIB`).
+- **Cross-bank comparison (`GET /v1/compare/:currency`):** Side-by-side buy/sell/spread across all active banks with `best_sell` (lowest sell), `best_buy` (highest buy), and `sell_spread_across_banks`.
+- **Public API keys & tiered rate limiting:** Optional `X-API-Key` (`kk_live_...`, stored as SHA-256 hash only in D1). Anonymous requests default to **60 req/min per IP** with `X-RateLimit-*` response headers and `429` JSON errors.
+- **Server-side alerts engine:** Target-price alert rules evaluated on changed scrapes plus scraper-health failure alerts (transition to `failing` at 3 consecutive failures), delivered via **Telegram Bot API** and/or **Discord Webhooks** with cooldown deduplication.
+- **Public status page (`/status` & `/status.json`):** Real-time per-bank health, 24-hour uptime percentage, active polling intervals, and recent `scrape_runs`.
+- **Deduplicated historical snapshots & anomaly guards:** SHA-256 payload hashing, per-row D1 diff upserts, Zod v4 validation, wide-spread rejection (`>= 25%`), and single-tick jump guards (`> 10%`).
+- **Edge caching & ETags:** `Cache-Control: public, max-age=5, stale-while-revalidate=15` on live rate & compare endpoints with `If-None-Match` → `304 Not Modified`.
+- **Zero-build dashboard at `/`:** Fintech dark/light UI with bank selector strip, cross-bank comparison card, pinned currency hero card, myBCA offset estimator, local browser target alerts, inline SVG history chart (`24h | 7d | 30d`), bidirectional converter, sortable currency board, and **10s live auto-refresh**.
 
 ---
 
 ## API Endpoints
 
-All successful JSON responses use the standard envelope:
-
-```json
-{
-  "ok": true,
-  "data": "...",
-  "meta": {
-    "source_updated_at": "2026-12-24T07:27:00.000Z",
-    "fetched_at": "2026-12-24T07:30:00.000Z",
-    "stale": false,
-    "indicative": true,
-    "unofficial": true,
-    "disclaimer": "Indicative snapshot from public bank rate pages; not affiliated with PT Bank Central Asia Tbk."
-  }
-}
-```
-
-| Method | Path | Description |
-| :--- | :--- | :--- |
-| `GET` | `/health` | Worker & D1 health plus per-bank freshness status |
-| `GET` | `/v1/banks` | Supported banks, currencies, and last update timestamps |
-| `GET` | `/v1/rates` | List current rates (filters: `bank`, `currency`, `type`) |
-| `GET` | `/v1/rates/:bank/:currency` | All 3 tiers + spread; optional `offset_idr` (`-500..500`) |
-| `GET` | `/v1/rates/:bank/:currency/history` | Historical snapshots (`type`, `range=24h\|7d\|30d\|90d`, `limit=1..1000`) |
-| `GET` | `/v1/convert` | Convert `IDR <-> FX` or `FX <-> FX` cross via IDR (`from`, `to`, `amount`, `type`, `offset_idr`) |
-| `GET` | `/openapi.json` | OpenAPI 3.1.0 specification |
-| `GET` | `/docs` | Standalone API docs & try-it explorer |
-| `POST` | `/internal/ingest` | Protected fallback ingest endpoint (`Authorization: Bearer <INGEST_SECRET>`) |
+| Method | Path | Auth | Description |
+| :--- | :--- | :---: | :--- |
+| `GET` | `/health` | Public | Worker, D1, and per-bank freshness/poller status |
+| `GET` | `/status` | Public | HTML service status dashboard |
+| `GET` | `/status.json` | Public | Machine-readable 24h uptime & recent `scrape_runs` |
+| `GET` | `/v1/banks` | Rate-limited | Supported banks, currencies, and last update timestamps |
+| `GET` | `/v1/rates` | Rate-limited | List current rates (filters: `bank`, `currency`, `type`) |
+| `GET` | `/v1/rates/:bank/:currency` | Rate-limited | All tiers + spread; optional `offset_idr` (`-500..500`) |
+| `GET` | `/v1/rates/:bank/:currency/history` | Rate-limited | Historical snapshots (`type`, `range=24h\|7d\|30d\|90d`, `limit=1..1000`) |
+| `GET` | `/v1/compare/:currency` | Rate-limited | Compare across all enabled banks (`type=best\|e_rate\|tt_counter\|bank_notes`) |
+| `GET` | `/v1/convert` | Rate-limited | Convert `IDR <-> FX` or `FX <-> FX` cross via IDR |
+| `GET` | `/openapi.json` | Public | OpenAPI 3.1.0 specification |
+| `GET` | `/docs` | Public | Standalone API docs & try-it explorer |
+| `POST` | `/internal/ingest` | Bearer `INGEST_SECRET` | Protected fallback ingest endpoint |
+| `GET/POST/DELETE` | `/internal/api-keys` | Bearer `ADMIN_API_KEY` | Create (plaintext shown once), list, and disable public API keys |
+| `GET/POST/PATCH/DELETE` | `/internal/alerts` | Bearer `ADMIN_API_KEY` | Manage server-side Telegram/Discord alert rules (`?include_events=true`) |
+| `POST` | `/internal/alerts/test` | Bearer `ADMIN_API_KEY` | Send a test Telegram or Discord alert notification |
 
 ### Examples
 
 **curl:**
 
 ```bash
-# All BCA e-Rate quotes
-curl -s "https://kurs-api-id.wilsondharmazou.workers.dev/v1/rates?bank=bca&type=e_rate"
+# Compare RMB across BCA, CIMB Niaga, and OCBC
+curl -s "https://api.cekkurs.my.id/v1/compare/RMB"
 
-# RMB alias -> CNH with myBCA -9 IDR offset
-curl -s "https://kurs-api-id.wilsondharmazou.workers.dev/v1/rates/bca/RMB?offset_idr=-9"
+# BCA RMB alias -> CNH with myBCA -9 IDR offset
+curl -s "https://api.cekkurs.my.id/v1/rates/bca/RMB?offset_idr=-9"
 
-# 7-day CNH e-Rate history
-curl -s "https://kurs-api-id.wilsondharmazou.workers.dev/v1/rates/bca/CNH/history?type=e_rate&range=7d"
+# CIMB Niaga CNH alias -> CNY
+curl -s "https://api.cekkurs.my.id/v1/rates/cimb/CNH"
 
 # Convert 10,000,000 IDR to CNH with -9 IDR offset
-curl -s "https://kurs-api-id.wilsondharmazou.workers.dev/v1/convert?bank=bca&from=IDR&to=CNH&amount=10000000&type=e_rate&offset_idr=-9"
+curl -s "https://api.cekkurs.my.id/v1/convert?bank=bca&from=IDR&to=CNH&amount=10000000&type=e_rate&offset_idr=-9"
+
+# Pass an optional API key for higher rate limits
+curl -i -H "X-API-Key: kk_live_your_key" "https://api.cekkurs.my.id/v1/rates?bank=bca&type=e_rate"
 ```
 
 **JavaScript / TypeScript:**
 
 ```ts
-const res = await fetch(
-  "https://kurs-api-id.wilsondharmazou.workers.dev/v1/rates/bca/CNH?offset_idr=-9"
-);
+const res = await fetch("https://api.cekkurs.my.id/v1/compare/RMB");
 const { data, meta } = await res.json();
-console.log("e-Rate Sell:", data.rates.e_rate.sell);
-console.log("Est. myBCA Sell:", data.estimated_with_offset.e_rate_sell);
-console.log("Source Updated (UTC):", meta.source_updated_at);
+console.log("Best sell bank:", data.best_sell);
+console.log("Max savings/unit (IDR):", data.sell_spread_across_banks);
+console.log("Fetched at:", meta.fetched_at);
 ```
 
 **Python:**
@@ -92,7 +97,7 @@ console.log("Source Updated (UTC):", meta.source_updated_at);
 import urllib.request
 import json
 
-url = "https://kurs-api-id.wilsondharmazou.workers.dev/v1/convert?bank=bca&from=IDR&to=CNH&amount=10000000&type=e_rate&offset_idr=-9"
+url = "https://api.cekkurs.my.id/v1/convert?bank=bca&from=IDR&to=CNH&amount=10000000&type=e_rate&offset_idr=-9"
 with urllib.request.urlopen(url) as resp:
     payload = json.load(resp)
 
@@ -102,65 +107,60 @@ print("Estimated CNH:", payload["data"]["result"])
 
 ---
 
-## Architecture
+## Optional Cloudflare Secrets (Admin API Keys & Server Alerts)
 
-- **Runtime:** Cloudflare Workers (`compatibility_date: 2026-11-17`, `nodejs_compat`) with Static Assets (`./public`).
-- **Database:** Cloudflare D1 (`kurs-api-id-db`) storing `banks`, `current_rates`, `rate_snapshots`, `scrape_runs`, and future-ready `alert_rules`, `alert_events`, `api_keys`.
-- **Market-hours-aware Poller (`do_alarm`, active default):** A SQLite-backed Durable Object (`BcaPollerDO`, Free Plan eligible) continuously scrapes BCA via Durable Object Alarms, polling every **10 seconds** during Mon–Fri `08:00–17:59 WIB` (Jakarta FX hours) and every **5 minutes** during evenings, nights, and weekends to cut daily BCA requests by ~60%. HTML is streamed through a CPU-optimized `HTMLRewriter` parser. Per-row diff upserts write only changed currencies to `current_rates`, while `rate_snapshots` and unchanged heartbeats are throttled to 60s to stay safely within D1 Free Plan limits. On `403`/`429`/WAF responses, it adaptively backs off (`30s → 60s → 300s`, never shorter than the scheduled interval for the current market-hours state) and snaps back on recovery.
-- **Self-healing Watchdog:** A 5-minute Cron Trigger (`*/5 * * * *`) and `GET /health` call `ensureRunning()` on `BcaPollerDO` so polling auto-starts immediately after deploy and self-heals if an alarm is ever cleared.
-- **Path B — GitHub Actions Fallback (`gha_ingest`, manual):** `.github/workflows/ingest-fallback.yml` (`workflow_dispatch` only by default) fetches BCA HTML from a GitHub Actions runner and `POST`s normalized quotes to `/internal/ingest` authenticated with `INGEST_SECRET` using SHA-256 + `crypto.subtle.timingSafeEqual`.
-- **Health state machine:** Failed scrapes never overwrite `current_rates`. `banks.health` transitions `healthy` → `degraded` (1–2 consecutive failures) → `failing` (≥ 3 consecutive failures).
+Set secrets directly via Wrangler (never commit secrets to Git):
+
+```bash
+# Admin bearer token for /internal/api-keys and /internal/alerts (falls back to INGEST_SECRET if unset)
+npx wrangler secret put ADMIN_API_KEY
+
+# Optional Telegram Bot notifications
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_CHAT_ID
+
+# Optional Discord Webhook notifications
+npx wrangler secret put DISCORD_WEBHOOK_URL
+
+# Fallback ingest endpoint token
+npx wrangler secret put INGEST_SECRET
+```
 
 ---
 
 ## Local Development & Testing
 
 ```bash
-# Install dependencies
 npm ci
-
-# Generate Worker environment types
 npx wrangler types
-
-# Apply D1 migrations locally
 npm run db:migrate:local
-
-# Start local dev server
-npm run dev
-
-# Typecheck and run Vitest (Miniflare + D1) suite
 npm run typecheck
 npm test
+npm run dev
 ```
 
 > On Windows PowerShell, if execution policy blocks `npm`/`npx` shims, run `npm.cmd` and `npx.cmd`.
 
 ---
 
-## Adding a New Bank Adapter
+## Deployment
 
-1. Create `src/adapters/<bank>/parser.ts`, `validator.ts`, and `index.ts` implementing `BankAdapter` from `src/adapters/types.ts`.
-2. Register the adapter instance in `src/adapters/registry.ts`.
-3. Add currency aliases (if needed) in `src/api/aliases.ts`.
-4. Seed the bank row in a new D1 migration under `migrations/` (e.g. `0002_add_mandiri.sql`).
-5. Add unit tests using a captured HTML fixture under `test/fixtures/`.
+Production deploys automatically on pushes to `main` via **Cloudflare Workers Builds** (zero GitHub Actions minutes required). Manual deployment also works via:
+
+```bash
+npm run db:migrate:remote
+npm run deploy
+```
+
+`.github/workflows/ingest-fallback.yml` is retained strictly as a manual `workflow_dispatch` fallback pointing to `https://api.cekkurs.my.id/internal/ingest`.
 
 ---
 
-## GitHub Actions Secrets (Auto-Deploy & Fallback)
+## Adding a New Bank Adapter
 
-`.github/workflows/deploy.yml` runs on pushes to `main` and automatically checks whether Cloudflare secrets are present. If not configured yet, it logs a warning and exits cleanly instead of failing.
-
-To enable automatic D1 migration & deployment, add these repository secrets under **Settings → Secrets and variables → Actions**:
-
-| Secret | Used By | Purpose |
-| :--- | :--- | :--- |
-| `CLOUDFLARE_API_TOKEN` | `deploy.yml` | API token with Workers Scripts Edit & D1 Edit permissions |
-| `CLOUDFLARE_ACCOUNT_ID` | `deploy.yml` | Target Cloudflare account ID |
-| `INGEST_SECRET` | `ingest-fallback.yml` | Bearer token matching the Worker's `INGEST_SECRET` secret (`wrangler secret put INGEST_SECRET`) |
-
-Set the matching Worker secret via:
-
-```bash
-npx wrangler secret put INGEST_SECRET
-```
+1. Create `src/adapters/<bank>/parser.ts` and `index.ts` implementing `BankAdapter` from `src/adapters/types.ts`.
+2. Add validation rules in `src/adapters/validator.ts` (`getBankValidationOptions`).
+3. Register the adapter instance in `src/adapters/registry.ts` and aliases in `src/api/aliases.ts`.
+4. Add a polling schedule in `src/ingest/poller-do.ts` (`getBankPollSchedule`).
+5. Seed the bank row in a new D1 migration under `migrations/`.
+6. Add a captured fixture under `test/fixtures/` and unit tests under `test/`.

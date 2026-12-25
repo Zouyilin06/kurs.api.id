@@ -35,8 +35,60 @@
     CNY: "CNH",
   };
 
+  const BANK_CONFIG = {
+    bca: {
+      code: "bca",
+      shortName: "BCA",
+      primaryTier: "e_rate",
+      primaryTierLabel: "e-Rate",
+      offsetLabel: "Est. myBCA Sell",
+      hasAppOffset: true,
+      aliasTo: { RMB: "CNH", CNY: "CNH" },
+    },
+    cimb: {
+      code: "cimb",
+      shortName: "CIMB Niaga",
+      primaryTier: "e_rate",
+      primaryTierLabel: "OCTO e-Rate",
+      offsetLabel: "OCTO e-Rate Sell",
+      hasAppOffset: false,
+      aliasTo: { RMB: "CNY", CNH: "CNY" },
+    },
+    ocbc: {
+      code: "ocbc",
+      shortName: "OCBC",
+      primaryTier: "tt_counter",
+      primaryTierLabel: "TT Counter",
+      offsetLabel: "TT Counter Sell",
+      hasAppOffset: false,
+      aliasTo: { RMB: "CNH", CNY: "CNH" },
+    },
+  };
+
+  function getBankMeta(code) {
+    return (
+      BANK_CONFIG[code] || {
+        code,
+        shortName: String(code || "Bank").toUpperCase(),
+        primaryTier: "e_rate",
+        primaryTierLabel: "e-Rate",
+        offsetLabel: "e-Rate Sell",
+        hasAppOffset: false,
+        aliasTo: {},
+      }
+    );
+  }
+
+  function getTierLabel(tier) {
+    if (tier === "e_rate") return "e-Rate";
+    if (tier === "tt_counter") return "TT Counter";
+    if (tier === "bank_notes") return "Bank Notes";
+    return String(tier || "");
+  }
+
   const STORAGE_KEYS = {
     theme: "kurs_theme",
+    bank: "kurs_selected_bank",
     pinned: "kurs_pinned_currency",
     offset: "kurs_mybca_offset",
     alerts: "kurs_alerts_by_currency",
@@ -135,6 +187,9 @@
   // State
   const state = {
     theme: lsGet(STORAGE_KEYS.theme, "dark") === "light" ? "light" : "dark",
+    bank: String(lsGet(STORAGE_KEYS.bank, "bca")).toLowerCase(),
+    banks: [],
+    compareData: null,
     pinned: String(lsGet(STORAGE_KEYS.pinned, DEFAULT_CURRENCY)).toUpperCase(),
     offsetIdr: clampNumber(lsGet(STORAGE_KEYS.offset, DEFAULT_OFFSET), -500, 500, DEFAULT_OFFSET),
     alertsByCurrency: lsGet(STORAGE_KEYS.alerts, {}),
@@ -194,12 +249,17 @@
     lsSet(STORAGE_KEYS.alerts, state.alertsByCurrency);
   }
 
+  function getEffectiveOffset() {
+    return getBankMeta(state.bank).hasAppOffset ? state.offsetIdr : 0;
+  }
+
   function getEffectiveSellForAlert(currency) {
     const entry = state.ratesByCurrency.get(currency);
-    if (!entry || !entry.e_rate || entry.e_rate.sell === null) return null;
+    const tier = getBankMeta(state.bank).primaryTier;
+    if (!entry || !entry[tier] || entry[tier].sell === null) return null;
     const cfg = getAlertConfig(currency);
-    if (cfg.basis === "e_rate_sell") return entry.e_rate.sell;
-    return entry.e_rate.sell + state.offsetIdr;
+    if (cfg.basis === "e_rate_sell") return entry[tier].sell;
+    return entry[tier].sell + getEffectiveOffset();
   }
 
   function isTargetHit(currency) {
@@ -339,14 +399,14 @@
       return;
     }
 
-    const bcaHealth = state.healthStatus?.banks?.bca;
-    if (bcaHealth && bcaHealth.health && bcaHealth.health !== "healthy" && bcaHealth.health !== "unknown") {
+    const bankHealth = state.healthStatus?.banks?.[state.bank];
+    if (bankHealth && bankHealth.health && bankHealth.health !== "healthy" && bankHealth.health !== "unknown") {
       pill.classList.add("status-error");
-      label.textContent = bcaHealth.health === "failing" ? "Failing" : "Degraded";
+      label.textContent = bankHealth.health === "failing" ? "Failing" : "Degraded";
       return;
     }
 
-    if (state.meta?.stale || bcaHealth?.stale) {
+    if (state.meta?.stale || bankHealth?.stale) {
       pill.classList.add("status-stale");
       label.textContent = "Stale";
       return;
@@ -401,10 +461,22 @@
     $("refresh-btn").classList.add("is-spinning");
 
     try {
-      const [ratesRes, healthRes] = await Promise.all([
-        fetch("/v1/rates?bank=bca", { cache: "no-store" }),
+      const [ratesRes, healthRes, banksRes] = await Promise.all([
+        fetch(`/v1/rates?bank=${encodeURIComponent(state.bank)}`, { cache: "no-store" }),
         fetch("/health", { cache: "no-store" }).catch(() => null),
+        fetch("/v1/banks", { cache: "no-store" }).catch(() => null),
       ]);
+
+      if (banksRes && banksRes.ok) {
+        try {
+          const banksJson = await banksRes.json();
+          if (banksJson.ok && Array.isArray(banksJson.data)) {
+            state.banks = banksJson.data;
+          }
+        } catch {
+          // ignore banks JSON parse error
+        }
+      }
 
       if (!ratesRes.ok) {
         throw new Error(`HTTP ${ratesRes.status} from /v1/rates`);
@@ -427,10 +499,15 @@
         }
       }
 
-      // Ensure pinned currency exists
+      // Ensure pinned currency exists (mapping aliases when needed)
       if (!state.ratesByCurrency.has(state.pinned)) {
-        if (state.ratesByCurrency.has(DEFAULT_CURRENCY)) {
+        const mapped = getBankMeta(state.bank).aliasTo[state.pinned];
+        if (mapped && state.ratesByCurrency.has(mapped)) {
+          state.pinned = mapped;
+        } else if (state.ratesByCurrency.has(DEFAULT_CURRENCY)) {
           state.pinned = DEFAULT_CURRENCY;
+        } else if (state.ratesByCurrency.has("CNY")) {
+          state.pinned = "CNY";
         } else {
           const first = state.ratesByCurrency.keys().next().value;
           if (first) state.pinned = first;
@@ -443,14 +520,15 @@
       const updatedEl = $("last-updated-wib");
       updatedEl.textContent = formatWib(fetchedTime, true);
       if (sourceTime) {
-        updatedEl.title = `BCA board updated: ${formatWib(sourceTime)}`;
+        updatedEl.title = `${getBankMeta(state.bank).shortName} updated: ${formatWib(sourceTime)}`;
       }
       if (state.meta?.disclaimer) {
         $("footer-disclaimer").textContent =
-          state.meta.disclaimer + " Alerts run locally in this browser tab.";
+          state.meta.disclaimer + " Local target alerts run in this browser tab.";
       }
 
       hideError();
+      renderBankStrip();
       renderFreshness();
       populateConverterSelects();
       renderQuickStrip();
@@ -465,7 +543,10 @@
         }
       }
 
-      await fetchHistory(state.pinned, state.chartRange);
+      await Promise.all([
+        fetchHistory(state.pinned, state.chartRange),
+        fetchComparison(state.pinned),
+      ]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Network error";
       renderFreshness(msg);
@@ -481,11 +562,13 @@
   }
 
   async function fetchHistory(currency, range) {
+    const meta = getBankMeta(state.bank);
+    $("chart-tier-label").textContent = `${meta.primaryTierLabel} Sell`;
     $("chart-currency-label").textContent = currency;
     $("chart-stats").textContent = "Loading history…";
     try {
       const res = await fetch(
-        `/v1/rates/bca/${encodeURIComponent(currency)}/history?type=e_rate&range=${encodeURIComponent(range)}&limit=500`,
+        `/v1/rates/${encodeURIComponent(state.bank)}/${encodeURIComponent(currency)}/history?type=${encodeURIComponent(meta.primaryTier)}&range=${encodeURIComponent(range)}&limit=500`,
         { cache: "no-store" }
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -498,10 +581,115 @@
     renderChart();
   }
 
+  async function fetchComparison(currency) {
+    $("compare-currency-label").textContent = currency;
+    try {
+      const res = await fetch(
+        `/v1/compare/${encodeURIComponent(currency)}?type=best`,
+        { cache: "no-store" }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      state.compareData = json.ok ? json.data : null;
+    } catch {
+      state.compareData = null;
+    }
+    renderComparison();
+  }
+
+  function renderBankStrip() {
+    const container = $("bank-selector-pills");
+    if (!container) return;
+    const banks =
+      state.banks.length > 0
+        ? state.banks
+        : [
+            { code: "bca", name: "Bank Central Asia", health: "unknown" },
+            { code: "cimb", name: "Bank CIMB Niaga", health: "unknown" },
+            { code: "ocbc", name: "Bank OCBC Indonesia", health: "unknown" },
+          ];
+    container.innerHTML = banks
+      .map((b) => {
+        const meta = getBankMeta(b.code);
+        const active = b.code === state.bank ? "active" : "";
+        const h = state.healthStatus?.banks?.[b.code]?.health || b.health || "unknown";
+        const dotCls = ["healthy", "degraded", "failing"].includes(h) ? h : "unknown";
+        return `<button type="button" class="bank-pill ${active}" data-bank="${escapeHtml(b.code)}"><span class="bank-health-dot ${dotCls}" title="${escapeHtml(h)}"></span>${escapeHtml(meta.shortName)}</button>`;
+      })
+      .join("");
+  }
+
+  function renderComparison() {
+    const tbody = $("compare-tbody");
+    const savingsEl = $("compare-savings-pill");
+    if (!tbody) return;
+    const data = state.compareData;
+    if (!data || !Array.isArray(data.rates) || data.rates.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="table-empty">No cross-bank quotes available for ${escapeHtml(state.pinned)}.</td></tr>`;
+      savingsEl.classList.add("hidden");
+      return;
+    }
+
+    if (data.sell_spread_across_banks !== null && data.sell_spread_across_banks > 0) {
+      savingsEl.textContent = `Save up to ${formatIdrRate(data.sell_spread_across_banks)} IDR/unit`;
+      savingsEl.classList.remove("hidden");
+    } else {
+      savingsEl.classList.add("hidden");
+    }
+
+    const bestSellBank = data.best_sell?.bank_code ?? null;
+    const bestBuyBank = data.best_buy?.bank_code ?? null;
+
+    tbody.innerHTML = data.rates
+      .map((row) => {
+        const isCurrent = row.bank_code === state.bank;
+        const sellBadge = row.bank_code === bestSellBank && data.rates.length > 1 ? `<span class="badge-best-sell">Best Sell</span>` : "";
+        const buyBadge = row.bank_code === bestBuyBank && data.rates.length > 1 ? `<span class="badge-best-buy">Best Buy</span>` : "";
+        return `
+          <tr class="${isCurrent ? "is-active-bank" : ""}" data-compare-bank="${escapeHtml(row.bank_code)}" tabindex="0">
+            <td>
+              <div class="compare-bank-cell">
+                <span class="compare-bank-name">${escapeHtml(getBankMeta(row.bank_code).shortName)}</span>
+                <span class="compare-bank-code">${escapeHtml(row.bank_code)}</span>
+              </div>
+            </td>
+            <td><strong>${escapeHtml(row.currency)}</strong></td>
+            <td><span class="compare-tier-label">${escapeHtml(getTierLabel(row.rate_type))}</span></td>
+            <td class="col-num">${escapeHtml(formatIdrRate(row.buy))}${buyBadge}</td>
+            <td class="col-num"><strong>${escapeHtml(formatIdrRate(row.sell))}</strong>${sellBadge}</td>
+            <td class="col-num hide-sm">${escapeHtml(formatIdrRate(row.spread))}</td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  function switchBank(bankCode) {
+    const next = String(bankCode || "bca").toLowerCase();
+    if (next === state.bank) return;
+    const targetMeta = getBankMeta(next);
+    state.bank = next;
+    lsSet(STORAGE_KEYS.bank, next);
+
+    const mapped = targetMeta.aliasTo[state.pinned];
+    if (mapped) {
+      state.pinned = mapped;
+      lsSet(STORAGE_KEYS.pinned, mapped);
+    }
+
+    state.convTier = targetMeta.primaryTier;
+    const convTierEl = $("conv-tier");
+    if (convTierEl) convTierEl.value = targetMeta.primaryTier;
+
+    renderBankStrip();
+    fetchRatesAndHealth();
+  }
+
   // Rendering
   function renderQuickStrip() {
     const container = $("quick-currency-pills");
-    const available = QUICK_CURRENCIES.filter((c) => state.ratesByCurrency.has(c));
+    const extraAliases = state.ratesByCurrency.has("CNY") && !QUICK_CURRENCIES.includes("CNY") ? ["CNY"] : [];
+    const available = [...QUICK_CURRENCIES, ...extraAliases].filter((c) => state.ratesByCurrency.has(c));
     if (!available.includes(state.pinned) && state.ratesByCurrency.has(state.pinned)) {
       available.unshift(state.pinned);
     }
@@ -517,15 +705,25 @@
 
   function renderHero() {
     const entry = state.ratesByCurrency.get(state.pinned);
-    const name = CURRENCY_NAMES[state.pinned] || state.pinned;
+    const bankMeta = getBankMeta(state.bank);
+    const primaryTier = bankMeta.primaryTier;
+    const effectiveOffset = getEffectiveOffset();
+    const name = CURRENCY_NAMES[state.pinned] || (state.pinned === "CNY" ? "Chinese Yuan (RMB)" : state.pinned);
     $("hero-flag").textContent = state.pinned;
     $("hero-currency-heading").textContent = state.pinned;
     $("hero-currency-name").textContent = name;
+    $("hero-bank-caption").textContent = `${bankMeta.shortName} ${bankMeta.primaryTierLabel} • Personal Buy Price Tracker`;
+    $("hero-primary-label").innerHTML = `${escapeHtml(bankMeta.offsetLabel)} <span class="label-hint">(Your Buy)</span>`;
+    $("hero-sell-label").innerHTML = `${escapeHtml(bankMeta.shortName)} ${escapeHtml(bankMeta.primaryTierLabel)} Sell <span class="label-hint">(Website)</span>`;
+    $("hero-buy-label").innerHTML = `${escapeHtml(bankMeta.shortName)} ${escapeHtml(bankMeta.primaryTierLabel)} Buy <span class="label-hint">(Bank Buys)</span>`;
+    $("hero-offset-sub").innerHTML = bankMeta.hasAppOffset
+      ? `Website + <strong id="hero-offset-display">${state.offsetIdr > 0 ? `+${state.offsetIdr}` : String(state.offsetIdr)}</strong> IDR`
+      : `Direct ${escapeHtml(bankMeta.primaryTierLabel)} quote (no app offset)`;
+    $("board-bank-title").textContent = bankMeta.shortName;
+    $("converter-bank-sub").textContent = `Instant calculation from loaded ${bankMeta.shortName} rates`;
 
     const cfg = getAlertConfig(state.pinned);
     $("offset-input").value = String(state.offsetIdr);
-    $("hero-offset-display").textContent =
-      state.offsetIdr > 0 ? `+${state.offsetIdr}` : String(state.offsetIdr);
     $("alert-enabled").checked = cfg.enabled;
     $("alert-target").value = cfg.target === "" ? "" : String(cfg.target);
     $("alert-basis").value = cfg.basis;
@@ -548,9 +746,9 @@
       return;
     }
 
-    const eBuy = entry.e_rate.buy;
-    const eSell = entry.e_rate.sell;
-    const estSell = eSell !== null ? eSell + state.offsetIdr : null;
+    const eBuy = entry[primaryTier]?.buy ?? null;
+    const eSell = entry[primaryTier]?.sell ?? null;
+    const estSell = eSell !== null ? eSell + effectiveOffset : null;
     const spread = eBuy !== null && eSell !== null ? eSell - eBuy : null;
     const spreadPct = spread !== null && eBuy > 0 ? (spread / eBuy) * 100 : null;
 
@@ -645,7 +843,7 @@
     let targetLabel = "";
     if (cfg.enabled && Number.isFinite(targetRaw) && targetRaw > 0) {
       if (cfg.basis === "est_sell") {
-        targetPlotYVal = targetRaw - state.offsetIdr;
+        targetPlotYVal = targetRaw - getEffectiveOffset();
         targetLabel = `Target eq. ${formatIdrRate(targetPlotYVal)}`;
       } else {
         targetPlotYVal = targetRaw;
@@ -781,12 +979,13 @@
       hoverDot.setAttribute("cy", nearest.y.toFixed(1));
       hoverDot.setAttribute("visibility", "visible");
 
-      const estSell = nearest.data.sell + state.offsetIdr;
+      const estSell = nearest.data.sell + getEffectiveOffset();
+      const sellLabel = getBankMeta(state.bank).offsetLabel;
       tooltip.innerHTML = `
         <div class="tooltip-time">${escapeHtml(formatWib(nearest.data.time))}</div>
-        <div class="tooltip-row"><span>Est. myBCA Sell</span><strong class="accent">${escapeHtml(formatIdrRate(estSell))}</strong></div>
-        <div class="tooltip-row"><span>e-Rate Sell</span><strong>${escapeHtml(formatIdrRate(nearest.data.sell))}</strong></div>
-        <div class="tooltip-row"><span>e-Rate Buy</span><strong>${escapeHtml(formatIdrRate(nearest.data.buy))}</strong></div>
+        <div class="tooltip-row"><span>${escapeHtml(sellLabel)}</span><strong class="accent">${escapeHtml(formatIdrRate(estSell))}</strong></div>
+        <div class="tooltip-row"><span>${escapeHtml(getBankMeta(state.bank).primaryTierLabel)} Sell</span><strong>${escapeHtml(formatIdrRate(nearest.data.sell))}</strong></div>
+        <div class="tooltip-row"><span>${escapeHtml(getBankMeta(state.bank).primaryTierLabel)} Buy</span><strong>${escapeHtml(formatIdrRate(nearest.data.buy))}</strong></div>
       `;
       tooltip.classList.remove("hidden");
 
@@ -893,8 +1092,8 @@
         infoEl.textContent = `${to} has no quoted ${tier.replace("_", " ")} sell rate`;
         return;
       }
-      const applyOffset = tier === "e_rate";
-      const rateUsed = applyOffset ? sell + state.offsetIdr : sell;
+      const applyOffset = tier === "e_rate" && getBankMeta(state.bank).hasAppOffset;
+      const rateUsed = applyOffset ? sell + getEffectiveOffset() : sell;
       if (rateUsed <= 0) {
         outEl.textContent = "—";
         infoEl.textContent = "Offset makes effective rate non-positive";
@@ -932,8 +1131,8 @@
       infoEl.textContent = `Missing ${tier.replace("_", " ")} quote for cross conversion`;
       return;
     }
-    const applyOffset = tier === "e_rate";
-    const toSell = applyOffset ? toSellRaw + state.offsetIdr : toSellRaw;
+    const applyOffset = tier === "e_rate" && getBankMeta(state.bank).hasAppOffset;
+    const toSell = applyOffset ? toSellRaw + getEffectiveOffset() : toSellRaw;
     if (toSell <= 0) {
       outEl.textContent = "—";
       infoEl.textContent = "Offset makes target rate non-positive";
@@ -975,12 +1174,13 @@
 
     let rows = Array.from(state.ratesByCurrency.values());
     if (rawQuery) {
+      const bankAlias = getBankMeta(state.bank).aliasTo[rawQuery] || aliasQuery;
       rows = rows.filter((entry) => {
-        const name = (CURRENCY_NAMES[entry.currency] || "").toUpperCase();
+        const name = (CURRENCY_NAMES[entry.currency] || (entry.currency === "CNY" ? "Chinese Yuan RMB" : "")).toUpperCase();
         return (
           entry.currency.includes(rawQuery) ||
           name.includes(rawQuery) ||
-          (aliasQuery !== null && entry.currency === aliasQuery)
+          (bankAlias !== null && entry.currency === bankAlias)
         );
       });
     }
@@ -1069,6 +1269,7 @@
     renderHero();
     renderBoard();
     fetchHistory(upper, state.chartRange);
+    fetchComparison(upper);
   }
 
   // Event bindings
@@ -1082,6 +1283,33 @@
     });
 
     $("error-dismiss-btn").addEventListener("click", hideError);
+
+    // Bank selector clicks
+    const bankStrip = $("bank-selector-pills");
+    if (bankStrip) {
+      bankStrip.addEventListener("click", (e) => {
+        const btn = e.target.closest(".bank-pill");
+        if (!btn) return;
+        switchBank(btn.getAttribute("data-bank"));
+      });
+    }
+
+    // Comparison row clicks
+    const compareTbody = $("compare-tbody");
+    if (compareTbody) {
+      compareTbody.addEventListener("click", (e) => {
+        const tr = e.target.closest("tr[data-compare-bank]");
+        if (!tr) return;
+        switchBank(tr.getAttribute("data-compare-bank"));
+      });
+      compareTbody.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const tr = e.target.closest("tr[data-compare-bank]");
+        if (!tr) return;
+        e.preventDefault();
+        switchBank(tr.getAttribute("data-compare-bank"));
+      });
+    }
 
     // Quick strip clicks
     $("quick-currency-pills").addEventListener("click", (e) => {
@@ -1297,6 +1525,11 @@
 
   // Init
   function init() {
+    const meta = getBankMeta(state.bank);
+    state.convTier = meta.primaryTier;
+    const convTierEl = $("conv-tier");
+    if (convTierEl) convTierEl.value = meta.primaryTier;
+    renderBankStrip();
     applyTheme(state.theme);
     updateNotifyUi();
     updateChimeUi();

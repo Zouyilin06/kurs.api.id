@@ -1,9 +1,13 @@
 import { Hono } from "hono";
+import { listAdapters } from "./adapters/registry";
+import { createApiKeysAdminRouter } from "./api/auth-keys";
 import { createApiRouter } from "./api/routes";
+import { createAlertsAdminRouter } from "./alerts/routes";
+import type { AlertEnv } from "./alerts/notifiers";
 import { verifyIngestToken } from "./ingest/auth";
 import { ingestExternalPayload, runBankIngest } from "./ingest/runner";
 
-type AppEnv = Env & { INGEST_SECRET?: string };
+type AppEnv = Env & AlertEnv & { INGEST_SECRET?: string; ADMIN_API_KEY?: string };
 
 const app = new Hono<{ Bindings: AppEnv }>();
 
@@ -73,6 +77,8 @@ app.post("/internal/ingest", async (c) => {
 });
 
 app.route("/", createApiRouter());
+app.route("/internal/api-keys", createApiKeysAdminRouter());
+app.route("/internal/alerts", createAlertsAdminRouter());
 
 app.notFound(async (c) => {
   const path = c.req.path;
@@ -119,15 +125,24 @@ export default {
   async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     const mode = env.INGEST_MODE as string;
     if (mode === "do_alarm") {
-      const stub = env.BCA_POLLER.getByName("bca");
+      const adapters = listAdapters();
       ctx.waitUntil(
-        stub.ensureRunning().then((state) => {
+        Promise.all(
+          adapters.map(async (adapter) => {
+            const stub = env.BCA_POLLER.getByName(adapter.code);
+            const state = await stub.ensureRunning(adapter.code);
+            return {
+              bank_code: adapter.code,
+              started: state.started,
+              next_alarm_at: new Date(state.nextAlarmAt).toISOString(),
+            };
+          }),
+        ).then((pollers) => {
           console.log(
             JSON.stringify({
               event: "poller_watchdog",
               cron: controller.cron,
-              started: state.started,
-              next_alarm_at: new Date(state.nextAlarmAt).toISOString(),
+              banks: pollers,
             }),
           );
         }),
@@ -135,7 +150,10 @@ export default {
       return;
     }
     if (mode === "cf_cron") {
-      ctx.waitUntil(runBankIngest(env, "bca", "cf_cron"));
+      const adapters = listAdapters();
+      ctx.waitUntil(
+        Promise.allSettled(adapters.map((a) => runBankIngest(env, a.code, "cf_cron"))),
+      );
       return;
     }
     console.log(

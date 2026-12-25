@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Personal BCA FX tracker dashboard with e-Rate, myBCA offset estimator, interactive history chart, target price alerts, and instant currency converter.">
-  <title>cekkurs.my.id — BCA Live FX Tracker</title>
+  <meta name="description" content="Multi-bank Indonesian FX tracker dashboard (BCA, CIMB Niaga, OCBC) with live cross-bank comparison, myBCA offset estimator, history chart, target price alerts, and instant currency converter.">
+  <title>cekkurs.my.id — Live Indonesian Multi-Bank FX Tracker</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230ea5e9'/><text x='16' y='21.5' font-family='system-ui,sans-serif' font-size='15' font-weight='800' text-anchor='middle' fill='%230b0e14'>K</text></svg>">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -17,7 +17,7 @@
           <span class="brand-mark" aria-hidden="true">K</span>
           <span class="brand-text">
             <span class="brand-name">cekkurs.my.id</span>
-            <span class="brand-sub">BCA Live FX Tracker</span>
+            <span class="brand-sub">Multi-Bank Live FX</span>
           </span>
         </a>
       </div>
@@ -52,6 +52,7 @@
           </svg>
         </button>
 
+        <a href="/status" class="nav-link-btn">Status</a>
         <a href="/docs" class="nav-link-btn">API Docs</a>
       </div>
     </header>
@@ -67,6 +68,12 @@
     </div>
 
     <main class="main-grid">
+      <!-- Bank selector strip -->
+      <nav class="bank-strip" aria-label="Bank selector">
+        <span class="quick-strip-label">Bank</span>
+        <div id="bank-selector-pills" class="pill-group"></div>
+      </nav>
+
       <!-- Quick pinned currency strip -->
       <nav class="quick-strip" aria-label="Quick currency switcher">
         <span class="quick-strip-label">Pinned</span>
@@ -84,7 +91,7 @@
                 <span id="hero-currency-name" class="hero-subname">Chinese RMB</span>
                 <span id="target-hit-badge" class="target-hit-badge hidden" role="status" aria-live="polite">TARGET HIT!</span>
               </div>
-              <p class="hero-caption">BCA e-Rate • Personal Buy Price Tracker</p>
+              <p id="hero-bank-caption" class="hero-caption">BCA e-Rate • Personal Buy Price Tracker</p>
             </div>
           </div>
 
@@ -102,22 +109,22 @@
 
         <div class="hero-rates-grid">
           <div class="rate-tile rate-tile-primary">
-            <span class="rate-tile-label">Est. myBCA Sell <span class="label-hint">(Your Buy)</span></span>
+            <span id="hero-primary-label" class="rate-tile-label">Est. myBCA Sell <span class="label-hint">(Your Buy)</span></span>
             <div class="rate-tile-value accent" id="hero-est-sell">—</div>
             <div class="rate-tile-sub">
-              <span>Website + <strong id="hero-offset-display">-9</strong> IDR</span>
+              <span id="hero-offset-sub">Website + <strong id="hero-offset-display">-9</strong> IDR</span>
               <span id="hero-target-delta" class="delta-pill hidden"></span>
             </div>
           </div>
 
           <div class="rate-tile">
-            <span class="rate-tile-label">BCA e-Rate Sell <span class="label-hint">(Website)</span></span>
+            <span id="hero-sell-label" class="rate-tile-label">BCA e-Rate Sell <span class="label-hint">(Website)</span></span>
             <div class="rate-tile-value" id="hero-erate-sell">—</div>
             <div class="rate-tile-sub" id="hero-source-time">Source: —</div>
           </div>
 
           <div class="rate-tile">
-            <span class="rate-tile-label">BCA e-Rate Buy <span class="label-hint">(Bank Buys)</span></span>
+            <span id="hero-buy-label" class="rate-tile-label">BCA e-Rate Buy <span class="label-hint">(Bank Buys)</span></span>
             <div class="rate-tile-value" id="hero-erate-buy">—</div>
             <div class="rate-tile-sub">Spread: <strong id="hero-spread">—</strong></div>
           </div>
@@ -126,7 +133,7 @@
         <div class="hero-controls">
           <div class="control-group offset-group">
             <label for="offset-input" class="control-label">
-              myBCA Est. Offset <span class="unit">(IDR)</span>
+              <span id="offset-label-text">myBCA Est. Offset</span> <span class="unit">(IDR)</span>
             </label>
             <div class="offset-input-row">
               <button id="offset-dec" class="step-btn" type="button" aria-label="Decrease offset by 1 IDR">−</button>
@@ -174,7 +181,7 @@
       <section class="card chart-card" aria-labelledby="chart-heading">
         <div class="card-header">
           <div>
-            <h2 id="chart-heading" class="card-title">e-Rate Sell History — <span id="chart-currency-label">CNH</span></h2>
+            <h2 id="chart-heading" class="card-title"><span id="chart-tier-label">e-Rate Sell</span> History — <span id="chart-currency-label">CNH</span></h2>
             <p id="chart-stats" class="card-subtitle">Loading history…</p>
           </div>
           <div class="segmented-tabs" role="tablist" aria-label="Chart time range">
@@ -198,7 +205,7 @@
         <div class="card-header">
           <div>
             <h2 id="converter-heading" class="card-title">Quick Converter</h2>
-            <p class="card-subtitle">Instant calculation from loaded BCA rates</p>
+            <p id="converter-bank-sub" class="card-subtitle">Instant calculation from loaded BCA rates</p>
           </div>
           <select id="conv-tier" class="input-field input-select compact-select" aria-label="Rate tier">
             <option value="e_rate">e-Rate</option>
@@ -240,11 +247,39 @@
         </div>
       </section>
 
-      <!-- Full BCA Currency Board -->
+      <!-- Compare Across Banks -->
+      <section id="compare-card" class="card compare-card" aria-labelledby="compare-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="compare-heading" class="card-title">Compare Across Banks — <span id="compare-currency-label">CNH</span></h2>
+            <p id="compare-subtitle" class="card-subtitle">Live best sell &amp; buy rates across active banks • click a row to switch</p>
+          </div>
+          <span id="compare-savings-pill" class="compare-savings hidden"></span>
+        </div>
+        <div class="table-scroll">
+          <table class="compare-table" aria-label="Cross-bank exchange rate comparison">
+            <thead>
+              <tr>
+                <th>Bank</th>
+                <th>Code</th>
+                <th>Tier</th>
+                <th class="col-num">Buy</th>
+                <th class="col-num">Sell</th>
+                <th class="col-num hide-sm">Spread</th>
+              </tr>
+            </thead>
+            <tbody id="compare-tbody">
+              <tr><td colspan="6" class="table-loading">Loading bank comparison…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Full Currency Board -->
       <section class="card board-card" aria-labelledby="board-heading">
         <div class="card-header board-header">
           <div>
-            <h2 id="board-heading" class="card-title">BCA Currency Board</h2>
+            <h2 id="board-heading" class="card-title"><span id="board-bank-title">BCA</span> Currency Board</h2>
             <p class="card-subtitle">Click any currency row to pin it above • <span id="board-count">0</span> currencies</p>
           </div>
           <div class="search-wrap">
@@ -298,6 +333,7 @@
         Indicative snapshot from public bank rate pages; not affiliated with PT Bank Central Asia Tbk. Alerts run locally in this browser tab.
       </p>
       <div class="footer-links">
+        <a href="/status">Status</a>
         <a href="/docs">Docs</a>
         <a href="/openapi.json">OpenAPI JSON</a>
         <a href="/health">Health</a>

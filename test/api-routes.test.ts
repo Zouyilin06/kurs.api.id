@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { parseBcaHtmlString } from "../src/adapters/bca/parser";
 import { computePayloadHash } from "../src/adapters/bca/validator";
+import { resetRateLimitStore } from "../src/api/rate-limit";
 import { recordSuccessfulScrape } from "../src/db/rates-repo";
 import worker from "../src/index";
 // @ts-expect-error Vite ?raw import for captured HTML fixture
@@ -21,13 +22,16 @@ async function appFetch(path: string, init?: RequestInit): Promise<Response> {
 
 describe("API routes", () => {
   beforeEach(async () => {
+    resetRateLimitStore();
     await env.DB.batch([
       env.DB.prepare("DELETE FROM rate_snapshots"),
       env.DB.prepare("DELETE FROM current_rates"),
       env.DB.prepare("DELETE FROM scrape_runs"),
+      env.DB.prepare("UPDATE banks SET enabled = 0 WHERE code != 'bca'"),
       env.DB.prepare(
         `UPDATE banks
-         SET health = 'unknown',
+         SET enabled = 1,
+             health = 'unknown',
              last_checked_at = NULL,
              last_ok_at = NULL,
              last_changed_at = NULL,

@@ -1,7 +1,14 @@
 import { z } from "zod";
-import { computePayloadHash, NormalizedRateSchema, validateRates } from "../adapters/bca/validator";
+import {
+  computePayloadHash,
+  getBankValidationOptions,
+  NormalizedRateSchema,
+  validateRates,
+} from "../adapters/validator";
 import { getAdapter } from "../adapters/registry";
 import type { NormalizedRate, ScrapeFailure, ScrapeSuccess } from "../adapters/types";
+import { evaluateRateAlerts, notifyScraperHealthAlert } from "../alerts/evaluator";
+import type { AlertEnv } from "../alerts/notifiers";
 import {
   getBankStatus,
   getCurrentRates,
@@ -73,7 +80,7 @@ function toNormalizedRates(
 }
 
 export async function runBankIngest(
-  env: Env,
+  env: Env & AlertEnv,
   bankCode: string,
   triggerSource: TriggerSource,
   options?: Omit<RecordSuccessOptions, "previousRates">,
@@ -114,6 +121,22 @@ export async function runBankIngest(
         health: failureState.health,
       }),
     );
+    if (failureState.consecutiveFailures === 3) {
+      await notifyScraperHealthAlert(
+        env,
+        normalizedBankCode,
+        failureState.consecutiveFailures,
+        result.message,
+      ).catch((err) =>
+        console.error(
+          JSON.stringify({
+            event: "health_alert_error",
+            bank_code: normalizedBankCode,
+            message: err instanceof Error ? err.message : String(err),
+          }),
+        ),
+      );
+    }
     return {
       ok: false,
       bankCode: normalizedBankCode,
@@ -146,6 +169,18 @@ export async function runBankIngest(
     );
   }
 
+  if (persisted.status === "changed") {
+    await evaluateRateAlerts(env, normalizedBankCode, result.rates).catch((err) =>
+      console.error(
+        JSON.stringify({
+          event: "alert_eval_error",
+          bank_code: normalizedBankCode,
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      ),
+    );
+  }
+
   return {
     ok: true,
     bankCode: normalizedBankCode,
@@ -162,7 +197,7 @@ export async function runBankIngest(
 }
 
 export async function ingestExternalPayload(
-  env: Env,
+  env: Env & AlertEnv,
   body: unknown,
 ): Promise<ExternalIngestResult> {
   const parsed = ExternalIngestPayloadSchema.safeParse(body);
@@ -192,7 +227,11 @@ export async function ingestExternalPayload(
   const fetchedAt = payload.fetchedAt ?? new Date().toISOString();
   const previousRows = await getCurrentRates(env.DB, { bankCode: payload.bankCode });
   const previousRates = toNormalizedRates(previousRows);
-  const validated = validateRates(payload.rates, previousRates);
+  const validated = validateRates(
+    payload.rates,
+    previousRates,
+    getBankValidationOptions(payload.bankCode),
+  );
 
   if (!validated.ok) {
     const failure: ScrapeFailure = {
@@ -245,6 +284,18 @@ export async function ingestExternalPayload(
       source_updated_at: success.sourceUpdatedAt,
     }),
   );
+
+  if (persisted.status === "changed") {
+    await evaluateRateAlerts(env, payload.bankCode, success.rates).catch((err) =>
+      console.error(
+        JSON.stringify({
+          event: "alert_eval_error",
+          bank_code: payload.bankCode,
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      ),
+    );
+  }
 
   return {
     ok: true,

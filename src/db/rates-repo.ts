@@ -399,3 +399,71 @@ export async function recordFailedScrape(
 
   return { consecutiveFailures, health };
 }
+
+export async function getRecentScrapeRuns(
+  db: D1Database,
+  limit = 30,
+  bankCode?: string,
+): Promise<ScrapeRunRow[]> {
+  const rawLimit = Number.isFinite(limit) ? Math.trunc(limit) : 30;
+  const safeLimit = Math.max(1, Math.min(200, rawLimit));
+  const normalizedBankCode = bankCode?.trim().toLowerCase();
+  const hasBankFilter = Boolean(normalizedBankCode);
+  const sql = `SELECT id, bank_code, trigger_source, started_at, finished_at, status,
+                      http_status, rates_count, payload_hash, error_reason, error_message
+               FROM scrape_runs
+               ${hasBankFilter ? "WHERE bank_code = ?" : ""}
+               ORDER BY started_at DESC, id DESC
+               LIMIT ?`;
+  const stmt = hasBankFilter
+    ? db.prepare(sql).bind(normalizedBankCode, safeLimit)
+    : db.prepare(sql).bind(safeLimit);
+  const { results } = await stmt.all<ScrapeRunRow>();
+  return results;
+}
+
+export interface Bank24hStat {
+  total_runs: number;
+  ok_runs: number;
+  error_runs: number;
+  uptime_pct: number | null;
+}
+
+export async function getBank24hStats(
+  db: D1Database,
+  nowMs = Date.now(),
+): Promise<Record<string, Bank24hStat>> {
+  const sinceIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
+  const { results } = await db
+    .prepare(
+      `SELECT bank_code,
+              COUNT(*) AS total_runs,
+              SUM(CASE WHEN status != 'error' THEN 1 ELSE 0 END) AS ok_runs,
+              SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error_runs
+       FROM scrape_runs
+       WHERE started_at >= ?
+       GROUP BY bank_code`,
+    )
+    .bind(sinceIso)
+    .all<{
+      bank_code: string;
+      total_runs: number;
+      ok_runs: number | null;
+      error_runs: number | null;
+    }>();
+
+  const stats: Record<string, Bank24hStat> = {};
+  for (const row of results) {
+    const totalRuns = Number(row.total_runs);
+    const okRuns = Number(row.ok_runs ?? 0);
+    const errorRuns = Number(row.error_runs ?? 0);
+    stats[row.bank_code] = {
+      total_runs: totalRuns,
+      ok_runs: okRuns,
+      error_runs: errorRuns,
+      uptime_pct:
+        totalRuns > 0 ? Math.round((okRuns / totalRuns) * 10000) / 100 : null,
+    };
+  }
+  return stats;
+}
