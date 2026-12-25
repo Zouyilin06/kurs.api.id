@@ -4,17 +4,34 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
-  <meta name="description" content="Multi-bank Indonesian FX tracker dashboard (BCA, CIMB Niaga, OCBC) with live cross-bank comparison, myBCA offset estimator, history chart, target price alerts, and instant currency converter.">
-  <title>cekkurs.my.id — Live Indonesian Multi-Bank FX Tracker</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230ea5e9'/><text x='16' y='21.5' font-family='system-ui,sans-serif' font-size='15' font-weight='800' text-anchor='middle' fill='%230b0e14'>K</text></svg>">
+  <meta name="description" content="Real-time Indonesian multi-bank FX terminal (BCA, CIMB Niaga, OCBC) with live cross-bank spread comparison, myBCA offset estimator, history charts, target price alerts, and instant currency converter.">
+  <title>cekkurs.my.id — Live Indonesian Multi-Bank FX Terminal</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23020617'/><rect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='%2322C55E' stroke-width='2'/><path d='M8 21l5-6 4 4 7-9' fill='none' stroke='%2322C55E' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/><circle cx='24' cy='10' r='2' fill='%2322C55E'/></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    try {
+      const t = JSON.parse(localStorage.getItem("kurs_theme"));
+      if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+    } catch {}
+  </script>
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
+  <a href="#main-content" class="skip-link">Skip to main content</a>
+
   <div class="app-shell">
-    <header class="topbar">
+    <!-- Sticky Glass Topbar -->
+    <header class="topbar" role="banner">
       <div class="topbar-brand">
-        <a href="/" class="brand-link" aria-label="kurs.api.id home">
-          <span class="brand-mark" aria-hidden="true">K</span>
+        <a href="/" class="brand-link" aria-label="cekkurs.my.id home">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" width="18" height="18">
+              <path d="M4 17l5-6 4 4 7-9"/>
+              <path d="M16 6h4v4"/>
+            </svg>
+          </span>
           <span class="brand-text">
             <span class="brand-name">cekkurs.my.id</span>
             <span class="brand-sub">Multi-Bank Live FX</span>
@@ -23,10 +40,22 @@
       </div>
 
       <div class="topbar-meta">
-        <div id="freshness-pill" class="status-pill status-loading" role="status" aria-live="polite" title="Feed freshness status">
+        <div id="freshness-pill" class="status-pill status-loading" role="status" aria-live="polite" aria-atomic="true">
           <span class="status-dot" aria-hidden="true"></span>
-          <span id="freshness-label">Loading…</span>
+          <span id="freshness-label">Connecting…</span>
         </div>
+
+        <button id="live-pause-btn" class="ghost-btn live-toggle-btn" type="button" aria-pressed="false" title="Pause or resume automatic 10s rate polling">
+          <svg class="icon icon-pause" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="6" y="4" width="4" height="16" rx="1"/>
+            <rect x="14" y="4" width="4" height="16" rx="1"/>
+          </svg>
+          <svg class="icon icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="6 4 20 12 6 20 6 4"/>
+          </svg>
+          <span id="live-pause-label" class="btn-label">Pause</span>
+        </button>
+
         <div class="updated-meta">
           <span class="updated-label">Updated (WIB)</span>
           <time id="last-updated-wib" class="updated-value">—</time>
@@ -34,6 +63,12 @@
       </div>
 
       <div class="topbar-actions">
+        <nav class="topbar-nav" aria-label="Primary">
+          <a href="/" class="nav-link-btn is-current" aria-current="page">Dashboard</a>
+          <a href="/status" class="nav-link-btn">Status</a>
+          <a href="/docs" class="nav-link-btn">API Docs</a>
+        </nav>
+
         <button id="refresh-btn" class="icon-btn" type="button" title="Refresh rates now" aria-label="Refresh rates now">
           <svg class="icon icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
@@ -42,18 +77,15 @@
           <span class="btn-label">Refresh</span>
         </button>
 
-        <button id="theme-toggle" class="icon-btn" type="button" title="Toggle light/dark theme" aria-label="Toggle light/dark theme">
+        <button id="theme-toggle" class="icon-btn theme-btn" type="button" title="Toggle light or dark theme" aria-label="Toggle light or dark theme">
           <svg class="icon icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"/>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l1.41-1.41M19.07 4.93l1.41 1.41"/>
           </svg>
           <svg class="icon icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
           </svg>
         </button>
-
-        <a href="/status" class="nav-link-btn">Status</a>
-        <a href="/docs" class="nav-link-btn">API Docs</a>
       </div>
     </header>
 
@@ -67,35 +99,46 @@
       <button id="error-dismiss-btn" class="error-dismiss" type="button" aria-label="Dismiss error banner">&times;</button>
     </div>
 
-    <main class="main-grid">
-      <!-- Bank selector strip -->
-      <nav class="bank-strip" aria-label="Bank selector">
-        <span class="quick-strip-label">Bank</span>
-        <div id="bank-selector-pills" class="pill-group"></div>
-      </nav>
+    <main id="main-content" class="main-grid" tabindex="-1">
+      <!-- Unified Bank & Currency Command Bar -->
+      <section class="command-bar" aria-label="Bank and currency selector">
+        <div class="command-row">
+          <span class="command-label">Bank</span>
+          <div id="bank-selector-pills" class="pill-group" role="group" aria-label="Choose bank"></div>
+        </div>
+        <span class="command-divider" aria-hidden="true"></span>
+        <div class="command-row command-row-scroll">
+          <span class="command-label">Pinned</span>
+          <div id="quick-currency-pills" class="pill-group" role="group" aria-label="Quick currency switcher"></div>
+        </div>
+      </section>
 
-      <!-- Quick pinned currency strip -->
-      <nav class="quick-strip" aria-label="Quick currency switcher">
-        <span class="quick-strip-label">Pinned</span>
-        <div id="quick-currency-pills" class="pill-group"></div>
-      </nav>
-
-      <!-- Pinned Hero Card -->
+      <!-- Hero FX Spotlight Card -->
       <section id="hero-card" class="card hero-card" aria-labelledby="hero-currency-heading">
         <div class="hero-header">
           <div class="hero-title-wrap">
             <span id="hero-flag" class="currency-badge" aria-hidden="true">CNH</span>
-            <div>
+            <div class="hero-title-meta">
               <div class="hero-heading-row">
                 <h1 id="hero-currency-heading" class="hero-heading">CNH</h1>
                 <span id="hero-currency-name" class="hero-subname">Chinese RMB</span>
-                <span id="target-hit-badge" class="target-hit-badge hidden" role="status" aria-live="polite">TARGET HIT!</span>
+                <span id="target-hit-badge" class="target-hit-badge hidden" role="status" aria-live="polite" aria-atomic="true">
+                  <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>
+                  TARGET HIT
+                </span>
               </div>
-              <p id="hero-bank-caption" class="hero-caption">BCA e-Rate • Personal Buy Price Tracker</p>
+              <p id="hero-bank-caption" class="hero-caption">BCA e-Rate · Personal Buy Price Tracker</p>
+              <button id="hero-best-bank-pill" class="hero-best-bank-pill hidden" type="button" title="Switch to the bank with the lowest sell rate">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/>
+                  <polyline points="17 18 23 18 23 12"/>
+                </svg>
+                <span id="hero-best-bank-text"></span>
+              </button>
             </div>
           </div>
 
-          <div class="hero-tier-mini" aria-label="Other BCA rate tiers">
+          <div class="hero-tier-mini" aria-label="Secondary rate tiers">
             <div class="mini-tier">
               <span class="mini-tier-label">TT Counter Sell</span>
               <span id="hero-tt-sell" class="mini-tier-val">—</span>
@@ -109,7 +152,10 @@
 
         <div class="hero-rates-grid">
           <div class="rate-tile rate-tile-primary">
-            <span id="hero-primary-label" class="rate-tile-label">Est. myBCA Sell <span class="label-hint">(Your Buy)</span></span>
+            <div class="rate-tile-head">
+              <span id="hero-primary-label" class="rate-tile-label">Est. myBCA Sell <span class="label-hint">(Your Buy)</span></span>
+              <span id="hero-tick-badge" class="tick-badge hidden" aria-live="polite"></span>
+            </div>
             <div class="rate-tile-value accent" id="hero-est-sell">—</div>
             <div class="rate-tile-sub">
               <span id="hero-offset-sub">Website + <strong id="hero-offset-display">-9</strong> IDR</span>
@@ -131,20 +177,20 @@
         </div>
 
         <div class="hero-controls">
-          <div class="control-group offset-group">
+          <div id="offset-group" class="control-group offset-group">
             <label for="offset-input" class="control-label">
               <span id="offset-label-text">myBCA Est. Offset</span> <span class="unit">(IDR)</span>
             </label>
             <div class="offset-input-row">
               <button id="offset-dec" class="step-btn" type="button" aria-label="Decrease offset by 1 IDR">−</button>
-              <input id="offset-input" class="input-field input-number" type="number" step="0.5" min="-500" max="500" value="-9" inputmode="decimal">
+              <input id="offset-input" class="input-field input-number mono" type="number" step="0.5" min="-500" max="500" value="-9" inputmode="decimal">
               <button id="offset-inc" class="step-btn" type="button" aria-label="Increase offset by 1 IDR">+</button>
             </div>
           </div>
 
           <div class="control-group alert-group">
             <div class="alert-header-row">
-              <span class="control-label">Target Price Alert <span class="unit">(Dashboard-only)</span></span>
+              <label for="alert-target" class="control-label">Target Price Alert <span class="unit">(Local Browser)</span></label>
               <label class="switch" title="Enable target price alert for this currency">
                 <input id="alert-enabled" type="checkbox">
                 <span class="switch-slider"></span>
@@ -153,7 +199,7 @@
             </div>
 
             <div class="alert-inputs-row">
-              <input id="alert-target" class="input-field input-number" type="number" step="1" min="0" placeholder="e.g. 2775" inputmode="decimal" aria-label="Target price threshold in IDR">
+              <input id="alert-target" class="input-field input-number mono" type="number" step="1" min="0" placeholder="e.g. 2775" inputmode="decimal" aria-label="Target price threshold in IDR">
               <select id="alert-basis" class="input-field input-select" aria-label="Target price comparison basis">
                 <option value="est_sell">Est. myBCA Sell</option>
                 <option value="e_rate_sell">BCA e-Rate Sell</option>
@@ -177,36 +223,49 @@
         </div>
       </section>
 
-      <!-- History Chart -->
+      <!-- History Chart (7 cols) -->
       <section class="card chart-card" aria-labelledby="chart-heading">
         <div class="card-header">
           <div>
-            <h2 id="chart-heading" class="card-title"><span id="chart-tier-label">e-Rate Sell</span> History — <span id="chart-currency-label">CNH</span></h2>
+            <h2 id="chart-heading" class="card-title"><span id="chart-tier-label">e-Rate Sell</span> History — <span id="chart-currency-label" class="mono">CNH</span></h2>
             <p id="chart-stats" class="card-subtitle">Loading history…</p>
           </div>
-          <div class="segmented-tabs" role="tablist" aria-label="Chart time range">
-            <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-range="24h">24h</button>
-            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-range="7d">7d</button>
-            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-range="30d">30d</button>
+          <div class="chart-toolbar">
+            <button id="chart-show-buy" class="chip-toggle" type="button" aria-pressed="false" title="Overlay buy rate trend line">
+              <span class="chip-line-swatch" aria-hidden="true"></span>
+              Buy line
+            </button>
+            <div class="segmented-tabs" role="tablist" aria-label="Chart time range">
+              <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-range="24h">24h</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-range="7d">7d</button>
+              <button class="tab-btn" type="button" role="tab" aria-selected="false" data-range="30d">30d</button>
+            </div>
           </div>
         </div>
 
-        <div id="chart-container" class="chart-container">
+        <div id="chart-container" class="chart-container" tabindex="0" aria-label="Interactive rate history chart. Use Left and Right arrow keys to inspect snapshots.">
+          <div id="chart-skeleton" class="chart-skeleton hidden" aria-hidden="true"></div>
           <div id="chart-empty" class="chart-empty hidden">
             <p class="chart-empty-title">More snapshots appear automatically during WIB FX hours</p>
-            <p class="chart-empty-sub">We record changes whenever BCA updates published rates.</p>
+            <p id="chart-empty-sub" class="chart-empty-sub">We record changes whenever published rates update.</p>
           </div>
           <div id="chart-tooltip" class="chart-tooltip hidden" role="tooltip"></div>
         </div>
+        <div class="chart-legend">
+          <span class="legend-item"><span class="legend-dot legend-sell" aria-hidden="true"></span> Sell rate</span>
+          <span class="legend-item legend-buy-item hidden" id="legend-buy"><span class="legend-dash legend-buy" aria-hidden="true"></span> Buy rate</span>
+          <span class="legend-hint">Tip: hover or focus chart and press ← → keys</span>
+        </div>
       </section>
 
-      <!-- Quick Converter -->
+      <!-- Quick Converter (5 cols) -->
       <section class="card converter-card" aria-labelledby="converter-heading">
         <div class="card-header">
           <div>
             <h2 id="converter-heading" class="card-title">Quick Converter</h2>
             <p id="converter-bank-sub" class="card-subtitle">Instant calculation from loaded BCA rates</p>
           </div>
+          <label class="sr-only" for="conv-tier">Rate tier</label>
           <select id="conv-tier" class="input-field input-select compact-select" aria-label="Rate tier">
             <option value="e_rate">e-Rate</option>
             <option value="tt_counter">TT Counter</option>
@@ -218,10 +277,11 @@
           <div class="conv-box">
             <div class="conv-box-top">
               <label for="conv-amount" class="conv-label">You send</label>
-              <select id="conv-from" class="conv-currency-select" aria-label="From currency"></select>
+              <label class="sr-only" for="conv-from">From currency</label>
+              <select id="conv-from" class="conv-currency-select mono" aria-label="From currency"></select>
             </div>
-            <input id="conv-amount" class="conv-input" type="text" inputmode="decimal" value="10,000,000" aria-label="Amount to convert">
-            <div id="conv-presets" class="conv-presets"></div>
+            <input id="conv-amount" class="conv-input mono" type="text" inputmode="decimal" value="10,000,000" aria-label="Amount to convert">
+            <div id="conv-presets" class="conv-presets" role="group" aria-label="Preset amounts"></div>
           </div>
 
           <div class="conv-swap-row">
@@ -236,23 +296,30 @@
           <div class="conv-box conv-box-result">
             <div class="conv-box-top">
               <span class="conv-label">You get (est.)</span>
-              <select id="conv-to" class="conv-currency-select" aria-label="To currency"></select>
+              <label class="sr-only" for="conv-to">To currency</label>
+              <select id="conv-to" class="conv-currency-select mono" aria-label="To currency"></select>
             </div>
             <div class="conv-result-row">
-              <output id="conv-result" class="conv-output" for="conv-amount conv-from conv-to conv-tier">—</output>
-              <button id="conv-copy-btn" class="copy-btn" type="button" title="Copy converted amount" aria-label="Copy converted amount">Copy</button>
+              <output id="conv-result" class="conv-output mono" for="conv-amount conv-from conv-to conv-tier">—</output>
+              <button id="conv-copy-btn" class="copy-btn" type="button" title="Copy converted amount" aria-label="Copy converted amount">
+                <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="13" height="13" rx="2"/>
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                </svg>
+                <span id="conv-copy-label">Copy</span>
+              </button>
             </div>
-            <div id="conv-rate-info" class="conv-rate-info">—</div>
+            <div id="conv-rate-info" class="conv-rate-info mono">—</div>
           </div>
         </div>
       </section>
 
-      <!-- Compare Across Banks -->
+      <!-- Compare Across Banks (12 cols) -->
       <section id="compare-card" class="card compare-card" aria-labelledby="compare-heading">
         <div class="card-header">
           <div>
-            <h2 id="compare-heading" class="card-title">Compare Across Banks — <span id="compare-currency-label">CNH</span></h2>
-            <p id="compare-subtitle" class="card-subtitle">Live best sell &amp; buy rates across active banks • click a row to switch</p>
+            <h2 id="compare-heading" class="card-title">Compare Across Banks — <span id="compare-currency-label" class="mono">CNH</span></h2>
+            <p id="compare-subtitle" class="card-subtitle">Live best sell &amp; buy quotes across active banks · click any row to switch</p>
           </div>
           <span id="compare-savings-pill" class="compare-savings hidden"></span>
         </div>
@@ -260,67 +327,70 @@
           <table class="compare-table" aria-label="Cross-bank exchange rate comparison">
             <thead>
               <tr>
-                <th>Bank</th>
-                <th>Code</th>
-                <th>Tier</th>
-                <th class="col-num">Buy</th>
-                <th class="col-num">Sell</th>
-                <th class="col-num hide-sm">Spread</th>
+                <th scope="col">Bank</th>
+                <th scope="col">Code</th>
+                <th scope="col">Tier</th>
+                <th scope="col" class="col-num">Buy</th>
+                <th scope="col" class="col-num">Sell</th>
+                <th scope="col" class="col-bar hide-md">Relative Sell</th>
+                <th scope="col" class="col-num hide-sm">Spread</th>
+                <th scope="col" class="col-time hide-md">Updated (WIB)</th>
               </tr>
             </thead>
             <tbody id="compare-tbody">
-              <tr><td colspan="6" class="table-loading">Loading bank comparison…</td></tr>
+              <tr><td colspan="8" class="table-loading">Loading bank comparison…</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <!-- Full Currency Board -->
+      <!-- Full Currency Board (12 cols) -->
       <section class="card board-card" aria-labelledby="board-heading">
         <div class="card-header board-header">
           <div>
             <h2 id="board-heading" class="card-title"><span id="board-bank-title">BCA</span> Currency Board</h2>
-            <p class="card-subtitle">Click any currency row to pin it above • <span id="board-count">0</span> currencies</p>
+            <p class="card-subtitle">Click any row to pin it above · <span id="board-count" class="mono">0</span> currencies</p>
           </div>
           <div class="search-wrap">
             <svg class="icon search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="11" cy="11" r="8"/>
               <line x1="21" y1="21" x2="16.65" y2="16.65"/>
             </svg>
-            <input id="board-search" class="input-field search-input" type="search" placeholder="Search currency (e.g. CNH, RMB, USD)…" aria-label="Filter currencies">
+            <input id="board-search" class="input-field search-input" type="search" placeholder="Search currency (CNH, RMB, USD)…" aria-label="Filter currencies">
+            <kbd class="search-kbd" aria-hidden="true">/</kbd>
           </div>
         </div>
 
         <div class="table-scroll">
-          <table class="rates-table" aria-label="BCA Exchange Rates">
+          <table class="rates-table" aria-label="Bank Exchange Rates">
             <thead>
               <tr>
-                <th class="col-currency">
-                  <button class="sort-btn" type="button" data-sort="currency">Currency <span class="sort-ind"></span></button>
+                <th scope="col" class="col-currency" data-sort-col="currency" aria-sort="ascending">
+                  <button class="sort-btn" type="button" data-sort="currency">Currency <span class="sort-ind" aria-hidden="true"></span></button>
                 </th>
-                <th class="col-num">
-                  <button class="sort-btn" type="button" data-sort="e_rate_buy">e-Rate Buy <span class="sort-ind"></span></button>
+                <th scope="col" class="col-num" data-sort-col="e_rate_buy" aria-sort="none">
+                  <button class="sort-btn" type="button" data-sort="e_rate_buy">e-Rate Buy <span class="sort-ind" aria-hidden="true"></span></button>
                 </th>
-                <th class="col-num">
-                  <button class="sort-btn" type="button" data-sort="e_rate_sell">e-Rate Sell <span class="sort-ind"></span></button>
+                <th scope="col" class="col-num" data-sort-col="e_rate_sell" aria-sort="none">
+                  <button class="sort-btn" type="button" data-sort="e_rate_sell">e-Rate Sell <span class="sort-ind" aria-hidden="true"></span></button>
                 </th>
-                <th class="col-num hide-sm">
-                  <button class="sort-btn" type="button" data-sort="tt_counter_buy">TT Buy <span class="sort-ind"></span></button>
+                <th scope="col" class="col-num hide-sm" data-sort-col="tt_counter_buy" aria-sort="none">
+                  <button class="sort-btn" type="button" data-sort="tt_counter_buy">TT Buy <span class="sort-ind" aria-hidden="true"></span></button>
                 </th>
-                <th class="col-num hide-sm">
-                  <button class="sort-btn" type="button" data-sort="tt_counter_sell">TT Sell <span class="sort-ind"></span></button>
+                <th scope="col" class="col-num hide-sm" data-sort-col="tt_counter_sell" aria-sort="none">
+                  <button class="sort-btn" type="button" data-sort="tt_counter_sell">TT Sell <span class="sort-ind" aria-hidden="true"></span></button>
                 </th>
-                <th class="col-num hide-md">
-                  <button class="sort-btn" type="button" data-sort="bank_notes_buy">Bank Notes Buy <span class="sort-ind"></span></button>
+                <th scope="col" class="col-num hide-md" data-sort-col="bank_notes_buy" aria-sort="none">
+                  <button class="sort-btn" type="button" data-sort="bank_notes_buy">Bank Notes Buy <span class="sort-ind" aria-hidden="true"></span></button>
                 </th>
-                <th class="col-num hide-md">
-                  <button class="sort-btn" type="button" data-sort="bank_notes_sell">Bank Notes Sell <span class="sort-ind"></span></button>
+                <th scope="col" class="col-num hide-md" data-sort-col="bank_notes_sell" aria-sort="none">
+                  <button class="sort-btn" type="button" data-sort="bank_notes_sell">Bank Notes Sell <span class="sort-ind" aria-hidden="true"></span></button>
                 </th>
               </tr>
             </thead>
             <tbody id="board-tbody">
               <tr>
-                <td colspan="7" class="table-loading">Loading BCA exchange rates…</td>
+                <td colspan="7" class="table-loading">Loading exchange rates…</td>
               </tr>
             </tbody>
           </table>
@@ -330,18 +400,21 @@
 
     <footer class="footer">
       <p id="footer-disclaimer" class="footer-disclaimer">
-        Indicative snapshot from public bank rate pages; not affiliated with PT Bank Central Asia Tbk. Alerts run locally in this browser tab.
+        Indicative snapshot from public bank rate pages; unofficial and not affiliated with BCA, CIMB Niaga, OCBC, or any listed bank. Local target alerts run in this browser tab.
       </p>
       <div class="footer-links">
         <a href="/status">Status</a>
-        <a href="/docs">Docs</a>
-        <a href="/openapi.json">OpenAPI JSON</a>
+        <a href="/docs">API Docs</a>
+        <a href="/openapi.json">OpenAPI 3.1</a>
         <a href="/health">Health</a>
-        <span class="footer-sep" aria-hidden="true">•</span>
-        <span class="footer-poll-note">Auto-refreshes every 10s while visible</span>
+        <span class="footer-sep" aria-hidden="true">·</span>
+        <span id="footer-poll-note" class="footer-poll-note">Auto-refreshes every 10s while visible</span>
       </div>
     </footer>
   </div>
+
+  <!-- Non-intrusive accessible status toast region -->
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script src="/app.js" defer></script>
 </body>

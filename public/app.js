@@ -1,4 +1,6 @@
-/* kurs.api.id — BCA FX Tracker (Zero-build vanilla JS) */
+/* cekkurs.my.id — Live Indonesian Multi-Bank FX Terminal (Zero-build vanilla JS)
+ * Aligned with ui-ux-pro-max OLED FX design system
+ */
 (() => {
   "use strict";
 
@@ -23,6 +25,7 @@
     JPY: "Japanese Yen",
     SAR: "Saudi Riyal",
     CNH: "Chinese RMB",
+    CNY: "Chinese Yuan (RMB)",
     MYR: "Malaysian Ringgit",
     THB: "Thai Baht",
     KRW: "South Korean Won",
@@ -95,6 +98,7 @@
     chime: "kurs_chime_enabled",
     cooldowns: "kurs_alert_cooldowns",
     chartRange: "kurs_chart_range",
+    chartShowBuy: "kurs_chart_show_buy",
   };
 
   // Safe localStorage wrappers
@@ -198,14 +202,20 @@
     chartRange: ["24h", "7d", "30d"].includes(lsGet(STORAGE_KEYS.chartRange, "24h"))
       ? lsGet(STORAGE_KEYS.chartRange, "24h")
       : "24h",
+    chartShowBuy: Boolean(lsGet(STORAGE_KEYS.chartShowBuy, false)),
+    chartFocusIdx: -1,
     sortCol: "currency",
     sortDir: "asc",
     search: "",
+    livePaused: false,
     // Data loaded from API
-    ratesByCurrency: new Map(), // code -> { currency, e_rate: {buy, sell}, tt_counter: {buy, sell}, bank_notes: {buy, sell}, source_updated_at, fetched_at }
+    ratesByCurrency: new Map(),
+    prevRatesByCurrency: new Map(),
+    tickDeltas: new Map(), // currency -> { sellDelta, dir: "up" | "down" }
     meta: null,
     healthStatus: null,
     historyPoints: [],
+    historyLoading: false,
     lastFetchAt: 0,
     isLoading: false,
     // Converter
@@ -215,6 +225,8 @@
     convRawAmount: "10000000",
     // Audio context
     audioCtx: null,
+    // Toast timer
+    toastTimer: null,
   };
 
   if (!state.alertsByCurrency || typeof state.alertsByCurrency !== "object") {
@@ -227,14 +239,20 @@
   // DOM helpers
   const $ = (id) => document.getElementById(id);
 
+  function showToast(msg) {
+    const region = $("toast-region");
+    if (!region) return;
+    clearTimeout(state.toastTimer);
+    region.innerHTML = `<div class="toast">${escapeHtml(msg)}</div>`;
+    state.toastTimer = setTimeout(() => {
+      region.innerHTML = "";
+    }, 2800);
+  }
+
   function getAlertConfig(currency) {
     const cfg = state.alertsByCurrency[currency];
     if (!cfg || typeof cfg !== "object") {
-      return {
-        enabled: false,
-        target: "",
-        basis: "est_sell",
-      };
+      return { enabled: false, target: "", basis: "est_sell" };
     }
     return {
       enabled: Boolean(cfg.enabled),
@@ -290,14 +308,14 @@
       if (ctx.state === "suspended") ctx.resume().catch(() => {});
 
       const now = ctx.currentTime;
-      const notes = [880, 1174.66]; // A5 -> D6
+      const notes = [880, 1174.66];
       notes.forEach((freq, idx) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
         osc.type = "sine";
         osc.frequency.setValueAtTime(freq, now + idx * 0.14);
         gain.gain.setValueAtTime(0.001, now + idx * 0.14);
-        gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.14 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + idx * 0.14 + 0.02);
         gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.14 + 0.45);
         osc.connect(gain);
         gain.connect(ctx.destination);
@@ -338,6 +356,20 @@
     label.textContent = state.chimeEnabled ? "Chime On" : "Chime Off";
   }
 
+  function updateLivePauseUi() {
+    const btn = $("live-pause-btn");
+    const label = $("live-pause-label");
+    const note = $("footer-poll-note");
+    if (!btn || !label) return;
+    btn.setAttribute("aria-pressed", String(state.livePaused));
+    label.textContent = state.livePaused ? "Resume" : "Pause";
+    if (note) {
+      note.textContent = state.livePaused
+        ? "Auto-refresh paused"
+        : "Auto-refreshes every 10s while visible";
+    }
+  }
+
   function checkAndTriggerAlert(currency) {
     const cfg = getAlertConfig(currency);
     const target = Number(cfg.target);
@@ -346,7 +378,7 @@
     const effective = getEffectiveSellForAlert(currency);
     if (effective === null) return;
 
-    const cooldownKey = `${currency}:${cfg.basis}:${target}`;
+    const cooldownKey = `${state.bank}:${currency}:${cfg.basis}:${target}`;
     const lastFired = Number(state.cooldowns[cooldownKey] || 0);
     const now = Date.now();
 
@@ -355,15 +387,15 @@
         state.cooldowns[cooldownKey] = now;
         lsSet(STORAGE_KEYS.cooldowns, state.cooldowns);
 
-        if (state.chimeEnabled) {
-          playChime();
-        }
+        if (state.chimeEnabled) playChime();
         if ("Notification" in window && Notification.permission === "granted") {
-          const basisLabel = cfg.basis === "est_sell" ? "Est. myBCA Sell" : "BCA e-Rate Sell";
+          const basisLabel = cfg.basis === "est_sell"
+            ? getBankMeta(state.bank).offsetLabel
+            : `${getBankMeta(state.bank).shortName} ${getBankMeta(state.bank).primaryTierLabel} Sell`;
           try {
             new Notification(`TARGET HIT: ${currency} @ ${formatIdrRate(effective)}`, {
               body: `${basisLabel} dropped to or below your target of ${formatIdrRate(target)} IDR.`,
-              tag: `kurs-alert-${currency}`,
+              tag: `kurs-alert-${state.bank}-${currency}`,
             });
           } catch {
             // ignore notification errors on restricted contexts
@@ -371,7 +403,6 @@
         }
       }
     } else if (lastFired > 0 && effective > target) {
-      // Price recovered above target — clear cooldown so next drop notifies again
       delete state.cooldowns[cooldownKey];
       lsSet(STORAGE_KEYS.cooldowns, state.cooldowns);
     }
@@ -391,11 +422,17 @@
   function renderFreshness(errorMsg = null) {
     const pill = $("freshness-pill");
     const label = $("freshness-label");
-    pill.classList.remove("status-loading", "status-fresh", "status-stale", "status-error");
+    pill.classList.remove("status-loading", "status-fresh", "status-paused", "status-stale", "status-error");
 
     if (errorMsg) {
       pill.classList.add("status-error");
       label.textContent = "Degraded";
+      return;
+    }
+
+    if (state.livePaused) {
+      pill.classList.add("status-paused");
+      label.textContent = "Paused";
       return;
     }
 
@@ -413,18 +450,30 @@
     }
 
     if (state.ratesByCurrency.size > 0) {
+      const poller = state.healthStatus?.pollers?.[state.bank];
+      const intervalSec = poller?.intervalMs ? Math.round(poller.intervalMs / 1000) : null;
+      const modeTag = poller?.marketHours === false ? "Off-Hours" : "Live";
+      const cadence = intervalSec
+        ? intervalSec >= 60
+          ? `${Math.round(intervalSec / 60)}m`
+          : `${intervalSec}s`
+        : "10s";
       pill.classList.add("status-fresh");
-      label.textContent = "Live · 10s";
+      label.textContent = `${modeTag} · ${cadence}`;
       return;
     }
 
     pill.classList.add("status-loading");
-    label.textContent = "Loading…";
+    label.textContent = "Connecting…";
   }
 
-  // Data loading
+  // Data loading + rate tick diff
   function ingestRatesArray(rows) {
+    const primaryTier = getBankMeta(state.bank).primaryTier;
+    const prev = state.ratesByCurrency;
+    const newDeltas = new Map();
     const map = new Map();
+
     for (const row of rows) {
       const code = String(row.currency || "").toUpperCase();
       if (!code) continue;
@@ -445,20 +494,38 @@
           sell: row.sell === null || row.sell === undefined ? null : Number(row.sell),
         };
       }
-      if (row.rate_type === "e_rate" && row.source_updated_at) {
+      if (row.rate_type === primaryTier && row.source_updated_at) {
         entry.source_updated_at = row.source_updated_at;
       }
       if (row.fetched_at && (!entry.fetched_at || row.fetched_at > entry.fetched_at)) {
         entry.fetched_at = row.fetched_at;
       }
     }
+
+    // Track directional changes since last poll (only when staying on same bank)
+    if (prev.size > 0) {
+      for (const [code, curr] of map.entries()) {
+        const old = prev.get(code);
+        const oldSell = old?.[primaryTier]?.sell ?? null;
+        const currSell = curr?.[primaryTier]?.sell ?? null;
+        if (oldSell !== null && currSell !== null && Math.abs(currSell - oldSell) >= 0.0001) {
+          const delta = Math.round((currSell - oldSell) * 100) / 100;
+          newDeltas.set(code, { sellDelta: delta, dir: delta > 0 ? "up" : "down" });
+        }
+      }
+    }
+
+    state.prevRatesByCurrency = prev;
     state.ratesByCurrency = map;
+    state.tickDeltas = newDeltas;
   }
 
   async function fetchRatesAndHealth() {
     if (state.isLoading) return;
     state.isLoading = true;
-    $("refresh-btn").classList.add("is-spinning");
+    const refreshBtn = $("refresh-btn");
+    refreshBtn.classList.add("is-spinning");
+    refreshBtn.disabled = true;
 
     try {
       const [ratesRes, healthRes, banksRes] = await Promise.all([
@@ -536,7 +603,7 @@
       renderBoard();
       renderConverter();
 
-      // Check alerts across all currencies with enabled targets
+      // Check local target alerts across loaded currencies
       for (const cur of Object.keys(state.alertsByCurrency)) {
         if (state.ratesByCurrency.has(cur)) {
           checkAndTriggerAlert(cur);
@@ -557,7 +624,8 @@
       showError(`Refresh failed (${msg}). Showing last known data.`);
     } finally {
       state.isLoading = false;
-      $("refresh-btn").classList.remove("is-spinning");
+      refreshBtn.classList.remove("is-spinning");
+      refreshBtn.disabled = false;
     }
   }
 
@@ -565,7 +633,13 @@
     const meta = getBankMeta(state.bank);
     $("chart-tier-label").textContent = `${meta.primaryTierLabel} Sell`;
     $("chart-currency-label").textContent = currency;
-    $("chart-stats").textContent = "Loading history…";
+    $("chart-empty-sub").textContent = `We record changes whenever ${meta.shortName} updates published rates.`;
+
+    const skel = $("chart-skeleton");
+    if (state.historyPoints.length === 0 && skel) {
+      skel.classList.remove("hidden");
+    }
+    state.historyLoading = true;
     try {
       const res = await fetch(
         `/v1/rates/${encodeURIComponent(state.bank)}/${encodeURIComponent(currency)}/history?type=${encodeURIComponent(meta.primaryTier)}&range=${encodeURIComponent(range)}&limit=500`,
@@ -577,6 +651,9 @@
       state.historyPoints = Array.isArray(json.data.points) ? json.data.points : [];
     } catch {
       state.historyPoints = [];
+    } finally {
+      state.historyLoading = false;
+      if (skel) skel.classList.add("hidden");
     }
     renderChart();
   }
@@ -595,6 +672,7 @@
       state.compareData = null;
     }
     renderComparison();
+    renderHeroBestBankCallout();
   }
 
   function renderBankStrip() {
@@ -604,9 +682,9 @@
       state.banks.length > 0
         ? state.banks
         : [
-            { code: "bca", name: "Bank Central Asia", health: "unknown" },
-            { code: "cimb", name: "Bank CIMB Niaga", health: "unknown" },
-            { code: "ocbc", name: "Bank OCBC Indonesia", health: "unknown" },
+            { code: "bca", name: "Bank Central Asia", health: "unknown", currencies: [] },
+            { code: "cimb", name: "Bank CIMB Niaga", health: "unknown", currencies: [] },
+            { code: "ocbc", name: "Bank OCBC Indonesia", health: "unknown", currencies: [] },
           ];
     container.innerHTML = banks
       .map((b) => {
@@ -614,9 +692,41 @@
         const active = b.code === state.bank ? "active" : "";
         const h = state.healthStatus?.banks?.[b.code]?.health || b.health || "unknown";
         const dotCls = ["healthy", "degraded", "failing"].includes(h) ? h : "unknown";
-        return `<button type="button" class="bank-pill ${active}" data-bank="${escapeHtml(b.code)}"><span class="bank-health-dot ${dotCls}" title="${escapeHtml(h)}"></span>${escapeHtml(meta.shortName)}</button>`;
+        const count = Array.isArray(b.currencies) && b.currencies.length > 0
+          ? `<span class="bank-pill-count">${b.currencies.length}</span>`
+          : "";
+        return `<button type="button" class="bank-pill ${active}" aria-pressed="${b.code === state.bank}" data-bank="${escapeHtml(b.code)}"><span class="bank-health-dot ${dotCls}" title="Status: ${escapeHtml(h)}"></span>${escapeHtml(meta.shortName)}${count}</button>`;
       })
       .join("");
+  }
+
+  function renderHeroBestBankCallout() {
+    const btn = $("hero-best-bank-pill");
+    const txt = $("hero-best-bank-text");
+    if (!btn || !txt) return;
+
+    const data = state.compareData;
+    const entry = state.ratesByCurrency.get(state.pinned);
+    const currentTier = getBankMeta(state.bank).primaryTier;
+    const currentSell = entry?.[currentTier]?.sell ?? null;
+
+    if (
+      !data ||
+      !data.best_sell ||
+      data.best_sell.bank_code === state.bank ||
+      currentSell === null ||
+      data.best_sell.value >= currentSell
+    ) {
+      btn.classList.add("hidden");
+      btn.removeAttribute("data-target-bank");
+      return;
+    }
+
+    const diff = currentSell - data.best_sell.value;
+    const bestMeta = getBankMeta(data.best_sell.bank_code);
+    txt.textContent = `Cheapest at ${bestMeta.shortName}: ${formatIdrRate(data.best_sell.value)} (−${formatIdrRate(diff)} IDR)`;
+    btn.setAttribute("data-target-bank", data.best_sell.bank_code);
+    btn.classList.remove("hidden");
   }
 
   function renderComparison() {
@@ -625,7 +735,7 @@
     if (!tbody) return;
     const data = state.compareData;
     if (!data || !Array.isArray(data.rates) || data.rates.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" class="table-empty">No cross-bank quotes available for ${escapeHtml(state.pinned)}.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="table-empty">No cross-bank quotes available for ${escapeHtml(state.pinned)}.</td></tr>`;
       savingsEl.classList.add("hidden");
       return;
     }
@@ -637,27 +747,47 @@
       savingsEl.classList.add("hidden");
     }
 
+    const sells = data.rates.map((r) => r.sell).filter((v) => v !== null && Number.isFinite(v));
+    const minSell = sells.length ? Math.min(...sells) : 0;
+    const maxSell = sells.length ? Math.max(...sells) : 0;
+    const range = maxSell - minSell;
+
     const bestSellBank = data.best_sell?.bank_code ?? null;
     const bestBuyBank = data.best_buy?.bank_code ?? null;
+    const checkSvg = `<svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
 
     tbody.innerHTML = data.rates
       .map((row) => {
         const isCurrent = row.bank_code === state.bank;
-        const sellBadge = row.bank_code === bestSellBank && data.rates.length > 1 ? `<span class="badge-best-sell">Best Sell</span>` : "";
-        const buyBadge = row.bank_code === bestBuyBank && data.rates.length > 1 ? `<span class="badge-best-buy">Best Buy</span>` : "";
+        const isBestSell = row.bank_code === bestSellBank && data.rates.length > 1;
+        const isBestBuy = row.bank_code === bestBuyBank && data.rates.length > 1;
+        const sellBadge = isBestSell ? `<span class="badge-best-sell">${checkSvg}Best Sell</span>` : "";
+        const buyBadge = isBestBuy ? `<span class="badge-best-buy">Best Buy</span>` : "";
+        let barPct = 100;
+        if (row.sell !== null && range > 0) {
+          barPct = 28 + Math.round(((row.sell - minSell) / range) * 72);
+        } else if (row.sell !== null && sells.length === 1) {
+          barPct = 50;
+        }
         return `
-          <tr class="${isCurrent ? "is-active-bank" : ""}" data-compare-bank="${escapeHtml(row.bank_code)}" tabindex="0">
+          <tr class="${isCurrent ? "is-active-bank" : ""}" data-compare-bank="${escapeHtml(row.bank_code)}" tabindex="0" aria-label="Switch to ${escapeHtml(getBankMeta(row.bank_code).shortName)}">
             <td>
               <div class="compare-bank-cell">
                 <span class="compare-bank-name">${escapeHtml(getBankMeta(row.bank_code).shortName)}</span>
                 <span class="compare-bank-code">${escapeHtml(row.bank_code)}</span>
               </div>
             </td>
-            <td><strong>${escapeHtml(row.currency)}</strong></td>
+            <td class="mono"><strong>${escapeHtml(row.currency)}</strong></td>
             <td><span class="compare-tier-label">${escapeHtml(getTierLabel(row.rate_type))}</span></td>
             <td class="col-num">${escapeHtml(formatIdrRate(row.buy))}${buyBadge}</td>
             <td class="col-num"><strong>${escapeHtml(formatIdrRate(row.sell))}</strong>${sellBadge}</td>
+            <td class="col-bar hide-md">
+              <div class="compare-bar-track" title="Relative sell rate">
+                <div class="compare-bar-fill ${isBestSell ? "is-best" : ""}" style="width:${barPct}%"></div>
+              </div>
+            </td>
             <td class="col-num hide-sm">${escapeHtml(formatIdrRate(row.spread))}</td>
+            <td class="col-time hide-md">${escapeHtml(formatWib(row.source_updated_at || row.fetched_at))}</td>
           </tr>
         `;
       })
@@ -669,6 +799,11 @@
     if (next === state.bank) return;
     const targetMeta = getBankMeta(next);
     state.bank = next;
+    state.ratesByCurrency = new Map();
+    state.prevRatesByCurrency = new Map();
+    state.tickDeltas = new Map();
+    state.historyPoints = [];
+    state.chartFocusIdx = -1;
     lsSet(STORAGE_KEYS.bank, next);
 
     const mapped = targetMeta.aliasTo[state.pinned];
@@ -681,6 +816,7 @@
     const convTierEl = $("conv-tier");
     if (convTierEl) convTierEl.value = targetMeta.primaryTier;
 
+    showToast(`Switched to ${targetMeta.shortName}`);
     renderBankStrip();
     fetchRatesAndHealth();
   }
@@ -698,7 +834,7 @@
       .map((code) => {
         const active = code === state.pinned ? "active" : "";
         const hit = isTargetHit(code) ? '<span class="hit-dot" title="Target hit"></span>' : "";
-        return `<button type="button" class="quick-pill ${active}" data-currency="${escapeHtml(code)}">${escapeHtml(code)}${hit}</button>`;
+        return `<button type="button" class="quick-pill ${active}" aria-pressed="${code === state.pinned}" data-currency="${escapeHtml(code)}">${escapeHtml(code)}${hit}</button>`;
       })
       .join("");
   }
@@ -708,25 +844,37 @@
     const bankMeta = getBankMeta(state.bank);
     const primaryTier = bankMeta.primaryTier;
     const effectiveOffset = getEffectiveOffset();
-    const name = CURRENCY_NAMES[state.pinned] || (state.pinned === "CNY" ? "Chinese Yuan (RMB)" : state.pinned);
+    const name = CURRENCY_NAMES[state.pinned] || state.pinned;
+
     $("hero-flag").textContent = state.pinned;
     $("hero-currency-heading").textContent = state.pinned;
     $("hero-currency-name").textContent = name;
-    $("hero-bank-caption").textContent = `${bankMeta.shortName} ${bankMeta.primaryTierLabel} • Personal Buy Price Tracker`;
+    $("hero-bank-caption").textContent = `${bankMeta.shortName} ${bankMeta.primaryTierLabel} · Personal Buy Price Tracker`;
     $("hero-primary-label").innerHTML = `${escapeHtml(bankMeta.offsetLabel)} <span class="label-hint">(Your Buy)</span>`;
     $("hero-sell-label").innerHTML = `${escapeHtml(bankMeta.shortName)} ${escapeHtml(bankMeta.primaryTierLabel)} Sell <span class="label-hint">(Website)</span>`;
     $("hero-buy-label").innerHTML = `${escapeHtml(bankMeta.shortName)} ${escapeHtml(bankMeta.primaryTierLabel)} Buy <span class="label-hint">(Bank Buys)</span>`;
     $("hero-offset-sub").innerHTML = bankMeta.hasAppOffset
-      ? `Website + <strong id="hero-offset-display">${state.offsetIdr > 0 ? `+${state.offsetIdr}` : String(state.offsetIdr)}</strong> IDR`
+      ? `Website + <strong id="hero-offset-display" class="mono">${state.offsetIdr > 0 ? `+${state.offsetIdr}` : String(state.offsetIdr)}</strong> IDR`
       : `Direct ${escapeHtml(bankMeta.primaryTierLabel)} quote (no app offset)`;
     $("board-bank-title").textContent = bankMeta.shortName;
     $("converter-bank-sub").textContent = `Instant calculation from loaded ${bankMeta.shortName} rates`;
+    $("offset-group").classList.toggle("is-muted", !bankMeta.hasAppOffset);
 
     const cfg = getAlertConfig(state.pinned);
     $("offset-input").value = String(state.offsetIdr);
     $("alert-enabled").checked = cfg.enabled;
     $("alert-target").value = cfg.target === "" ? "" : String(cfg.target);
     $("alert-basis").value = cfg.basis;
+
+    const tickEl = $("hero-tick-badge");
+    const tick = state.tickDeltas.get(state.pinned);
+    if (tick) {
+      tickEl.classList.remove("hidden", "is-up", "is-down");
+      tickEl.classList.add(tick.dir === "up" ? "is-up" : "is-down");
+      tickEl.textContent = `${tick.dir === "up" ? "▲ +" : "▼ "}${formatIdrRate(tick.sellDelta)}`;
+    } else {
+      tickEl.classList.add("hidden");
+    }
 
     const heroCard = $("hero-card");
     const hitBadge = $("target-hit-badge");
@@ -786,19 +934,22 @@
       hitBadge.classList.add("hidden");
       deltaEl.classList.add("hidden");
     }
+
+    renderHeroBestBankCallout();
   }
 
-  // Inline SVG History Chart
+  // Inline SVG History Chart with optional Buy overlay + keyboard navigation
   function renderChart() {
     const container = $("chart-container");
     const emptyEl = $("chart-empty");
     const tooltip = $("chart-tooltip");
     const statsEl = $("chart-stats");
+    const legendBuy = $("legend-buy");
 
-    // Remove previous SVG
     const oldSvg = container.querySelector("svg.chart-svg");
     if (oldSvg) oldSvg.remove();
     tooltip.classList.add("hidden");
+    if (legendBuy) legendBuy.classList.toggle("hidden", !state.chartShowBuy);
 
     const points = state.historyPoints.filter(
       (p) => p && p.sell !== null && p.sell !== undefined && Number.isFinite(Number(p.sell))
@@ -806,15 +957,16 @@
 
     if (points.length === 0) {
       emptyEl.classList.remove("hidden", "is-inline-note");
-      statsEl.textContent = "No snapshots recorded for this range yet";
+      statsEl.textContent = state.historyLoading
+        ? "Loading history…"
+        : "No snapshots recorded for this range yet";
       return;
     }
 
     const numeric = points.map((p) => ({
       sell: Number(p.sell),
-      buy: p.buy !== null && p.buy !== undefined ? Number(p.buy) : null,
+      buy: p.buy !== null && p.buy !== undefined && Number.isFinite(Number(p.buy)) ? Number(p.buy) : null,
       time: p.source_updated_at || p.recorded_at,
-      ts: new Date(p.source_updated_at || p.recorded_at).getTime(),
     }));
 
     const firstVal = numeric[0].sell;
@@ -822,21 +974,30 @@
     const sells = numeric.map((p) => p.sell);
     let minVal = Math.min(...sells);
     let maxVal = Math.max(...sells);
+
+    if (state.chartShowBuy) {
+      const buys = numeric.map((p) => p.buy).filter((v) => v !== null);
+      if (buys.length > 0) {
+        minVal = Math.min(minVal, ...buys);
+        maxVal = Math.max(maxVal, ...buys);
+      }
+    }
+
     const delta = lastVal - firstVal;
     const sign = delta > 0 ? "+" : "";
 
     if (numeric.length === 1) {
       emptyEl.classList.remove("hidden");
       emptyEl.classList.add("is-inline-note");
-      statsEl.textContent = `1 snapshot • Latest e-Rate Sell: ${formatIdrRate(lastVal)} IDR`;
+      statsEl.textContent = `1 snapshot · Latest Sell: ${formatIdrRate(lastVal)} IDR`;
     } else {
       emptyEl.classList.add("hidden");
       emptyEl.classList.remove("is-inline-note");
       statsEl.textContent =
-        `${numeric.length} snapshots • Low ${formatIdrRate(minVal)} • High ${formatIdrRate(maxVal)} • Change ${sign}${formatIdrRate(delta)}`;
+        `${numeric.length} snapshots · Low ${formatIdrRate(minVal)} · High ${formatIdrRate(maxVal)} · Change ${sign}${formatIdrRate(delta)}`;
     }
 
-    // Target line mapped onto e-Rate Sell axis
+    // Target line mapped onto primary sell axis
     const cfg = getAlertConfig(state.pinned);
     const targetRaw = Number(cfg.target);
     let targetPlotYVal = null;
@@ -849,7 +1010,6 @@
         targetPlotYVal = targetRaw;
         targetLabel = `Target ${formatIdrRate(targetPlotYVal)}`;
       }
-      // Include target in Y bounds only if reasonably close so chart doesn't flatten excessively
       const rangeSpan = Math.max(maxVal - minVal, lastVal * 0.005);
       if (Math.abs(targetPlotYVal - lastVal) <= rangeSpan * 8) {
         minVal = Math.min(minVal, targetPlotYVal);
@@ -861,12 +1021,12 @@
     const yMin = minVal - padSpan;
     const yMax = maxVal + padSpan;
 
-    const width = Math.max(container.clientWidth || 640, 300);
-    const height = 268;
-    const padL = 64;
-    const padR = 18;
+    const width = Math.max((container.clientWidth || 640) - 12, 280);
+    const height = 260;
+    const padL = 62;
+    const padR = 16;
     const padT = 18;
-    const padB = 30;
+    const padB = 28;
     const innerW = width - padL - padR;
     const innerH = height - padT - padB;
 
@@ -874,17 +1034,17 @@
       numeric.length === 1 ? padL + innerW / 2 : padL + (i / (numeric.length - 1)) * innerW;
     const yForVal = (v) => padT + ((yMax - v) / (yMax - yMin)) * innerH;
 
-    // Grid lines (4 ticks)
+    // Subtle horizontal grid lines
     const ticks = 4;
     let gridSvg = "";
     for (let t = 0; t <= ticks; t++) {
       const val = yMin + ((yMax - yMin) * t) / ticks;
       const y = yForVal(val);
       gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${width - padR}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-width="1" />`;
-      gridSvg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="11" font-variant-numeric="tabular-nums">${escapeHtml(formatIdrRate(val, val >= 1000 ? 0 : 1))}</text>`;
+      gridSvg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10.5">${escapeHtml(formatIdrRate(val, val >= 1000 ? 0 : 1))}</text>`;
     }
 
-    // X-axis labels (up to 4)
+    // X-axis labels
     let xLabelsSvg = "";
     const labelCount = Math.min(numeric.length, 4);
     for (let l = 0; l < labelCount; l++) {
@@ -892,39 +1052,44 @@
         labelCount === 1 ? 0 : Math.round((l / (labelCount - 1)) * (numeric.length - 1));
       const x = xForIdx(idx);
       const anchor = l === 0 ? "start" : l === labelCount - 1 ? "end" : "middle";
-      xLabelsSvg += `<text x="${x.toFixed(1)}" y="${height - 8}" text-anchor="${labelCount === 1 ? "middle" : anchor}" fill="var(--text-muted)" font-size="11">${escapeHtml(formatWibAxis(numeric[idx].time, state.chartRange))}</text>`;
+      xLabelsSvg += `<text x="${x.toFixed(1)}" y="${height - 8}" text-anchor="${labelCount === 1 ? "middle" : anchor}" fill="var(--text-muted)" font-family="var(--font-mono)" font-size="10.5">${escapeHtml(formatWibAxis(numeric[idx].time, state.chartRange))}</text>`;
     }
 
-    // Line & area path
-    const coords = numeric.map((p, i) => ({ x: xForIdx(i), y: yForVal(p.sell), data: p }));
+    const coords = numeric.map((p, i) => ({ x: xForIdx(i), y: yForVal(p.sell), yBuy: p.buy !== null ? yForVal(p.buy) : null, data: p }));
     let linePath = "";
     let areaPath = "";
+    let buyPath = "";
     if (coords.length > 1) {
       linePath = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
       areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${(padT + innerH).toFixed(1)} L${coords[0].x.toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
+      if (state.chartShowBuy) {
+        const validBuy = coords.filter((c) => c.yBuy !== null);
+        if (validBuy.length > 1) {
+          buyPath = validBuy.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.yBuy.toFixed(1)}`).join(" ");
+        }
+      }
     }
 
-    // Target dashed line
     let targetSvg = "";
     if (targetPlotYVal !== null && targetPlotYVal >= yMin && targetPlotYVal <= yMax) {
       const ty = yForVal(targetPlotYVal);
       targetSvg = `
-        <line x1="${padL}" y1="${ty.toFixed(1)}" x2="${width - padR}" y2="${ty.toFixed(1)}" stroke="var(--emerald)" stroke-width="1.5" stroke-dasharray="5 4" />
-        <rect x="${width - padR - 118}" y="${Math.max(ty - 19, 2).toFixed(1)}" width="118" height="17" rx="4" fill="var(--emerald)" />
-        <text x="${width - padR - 59}" y="${Math.max(ty - 7, 14).toFixed(1)}" text-anchor="middle" fill="#052016" font-size="10" font-weight="700">${escapeHtml(targetLabel)}</text>
+        <line x1="${padL}" y1="${ty.toFixed(1)}" x2="${width - padR}" y2="${ty.toFixed(1)}" stroke="var(--amber)" stroke-width="1.5" stroke-dasharray="5 4" />
+        <rect x="${width - padR - 122}" y="${Math.max(ty - 19, 2).toFixed(1)}" width="122" height="17" rx="4" fill="var(--amber)" />
+        <text x="${width - padR - 61}" y="${Math.max(ty - 7, 14).toFixed(1)}" text-anchor="middle" fill="#0f172a" font-family="var(--font-mono)" font-size="9.5" font-weight="700">${escapeHtml(targetLabel)}</text>
       `;
     }
 
     const lastPt = coords[coords.length - 1];
     const dotsSvg =
-      coords.length <= 28
+      coords.length <= 24
         ? coords
             .map(
               (c, i) =>
-                `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${i === coords.length - 1 ? 4.5 : 2.5}" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5" />`
+                `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${i === coords.length - 1 ? 4 : 2.2}" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.4" />`
             )
             .join("")
-        : `<circle cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="4.5" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5" />`;
+        : `<circle cx="${lastPt.x.toFixed(1)}" cy="${lastPt.y.toFixed(1)}" r="4" fill="var(--accent)" stroke="var(--surface)" stroke-width="1.5" />`;
 
     const svgNs = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(svgNs, "svg");
@@ -932,7 +1097,7 @@
     svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", `${state.pinned} e-Rate Sell history chart for ${state.chartRange}`);
+    svg.setAttribute("aria-label", `${getBankMeta(state.bank).shortName} ${state.pinned} history chart for ${state.chartRange}. Low ${formatIdrRate(minVal)}, high ${formatIdrRate(maxVal)}, latest ${formatIdrRate(lastVal)}.`);
 
     svg.innerHTML = `
       <defs>
@@ -944,6 +1109,7 @@
       ${gridSvg}
       ${areaPath ? `<path d="${areaPath}" fill="url(#chartGrad)" />` : ""}
       ${targetSvg}
+      ${buyPath ? `<path d="${buyPath}" fill="none" stroke="var(--sky)" stroke-width="1.6" stroke-dasharray="4 3" stroke-linejoin="round" />` : ""}
       ${linePath ? `<path d="${linePath}" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />` : ""}
       ${dotsSvg}
       <line id="chart-crosshair" x1="0" y1="${padT}" x2="0" y2="${padT + innerH}" stroke="var(--text-muted)" stroke-width="1" stroke-dasharray="3 3" visibility="hidden" />
@@ -954,23 +1120,15 @@
 
     container.insertBefore(svg, emptyEl);
 
-    // Interactive crosshair
     const hitbox = svg.querySelector("#chart-hitbox");
     const crosshair = svg.querySelector("#chart-crosshair");
     const hoverDot = svg.querySelector("#chart-hover-dot");
 
-    function handlePointer(clientX) {
+    function showPointTooltip(idx) {
+      const nearest = coords[idx];
+      if (!nearest) return;
+      state.chartFocusIdx = idx;
       const rect = svg.getBoundingClientRect();
-      const relX = ((clientX - rect.left) / rect.width) * width;
-      let nearest = coords[0];
-      let bestDist = Infinity;
-      for (const c of coords) {
-        const d = Math.abs(c.x - relX);
-        if (d < bestDist) {
-          bestDist = d;
-          nearest = c;
-        }
-      }
 
       crosshair.setAttribute("x1", nearest.x.toFixed(1));
       crosshair.setAttribute("x2", nearest.x.toFixed(1));
@@ -980,22 +1138,37 @@
       hoverDot.setAttribute("visibility", "visible");
 
       const estSell = nearest.data.sell + getEffectiveOffset();
-      const sellLabel = getBankMeta(state.bank).offsetLabel;
+      const bankMeta = getBankMeta(state.bank);
       tooltip.innerHTML = `
         <div class="tooltip-time">${escapeHtml(formatWib(nearest.data.time))}</div>
-        <div class="tooltip-row"><span>${escapeHtml(sellLabel)}</span><strong class="accent">${escapeHtml(formatIdrRate(estSell))}</strong></div>
-        <div class="tooltip-row"><span>${escapeHtml(getBankMeta(state.bank).primaryTierLabel)} Sell</span><strong>${escapeHtml(formatIdrRate(nearest.data.sell))}</strong></div>
-        <div class="tooltip-row"><span>${escapeHtml(getBankMeta(state.bank).primaryTierLabel)} Buy</span><strong>${escapeHtml(formatIdrRate(nearest.data.buy))}</strong></div>
+        <div class="tooltip-row"><span>${escapeHtml(bankMeta.offsetLabel)}</span><strong class="accent">${escapeHtml(formatIdrRate(estSell))}</strong></div>
+        <div class="tooltip-row"><span>${escapeHtml(bankMeta.primaryTierLabel)} Sell</span><strong>${escapeHtml(formatIdrRate(nearest.data.sell))}</strong></div>
+        <div class="tooltip-row"><span>${escapeHtml(bankMeta.primaryTierLabel)} Buy</span><strong class="sky">${escapeHtml(formatIdrRate(nearest.data.buy))}</strong></div>
       `;
       tooltip.classList.remove("hidden");
 
-      const ttW = tooltip.offsetWidth || 180;
-      const pxX = (nearest.x / width) * rect.width;
-      const pxY = (nearest.y / height) * rect.height;
+      const ttW = tooltip.offsetWidth || 186;
+      const pxX = (nearest.x / width) * rect.width + 6;
+      const pxY = (nearest.y / height) * rect.height + 6;
       const left = pxX + 14 + ttW > rect.width ? Math.max(8, pxX - ttW - 14) : pxX + 14;
-      const top = Math.max(6, Math.min(rect.height - 92, pxY - 40));
+      const top = Math.max(8, Math.min(rect.height - 96, pxY - 40));
       tooltip.style.left = `${left}px`;
       tooltip.style.top = `${top}px`;
+    }
+
+    function handlePointer(clientX) {
+      const rect = svg.getBoundingClientRect();
+      const relX = ((clientX - rect.left) / rect.width) * width;
+      let nearestIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < coords.length; i++) {
+        const d = Math.abs(coords[i].x - relX);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestIdx = i;
+        }
+      }
+      showPointTooltip(nearestIdx);
     }
 
     function hidePointer() {
@@ -1007,6 +1180,24 @@
     hitbox.addEventListener("pointermove", (e) => handlePointer(e.clientX));
     hitbox.addEventListener("pointerleave", hidePointer);
     hitbox.addEventListener("pointerdown", (e) => handlePointer(e.clientX));
+
+    // Store keyboard inspector handler on container
+    container._chartInspect = (action) => {
+      if (coords.length === 0) return;
+      if (action === "hide") {
+        hidePointer();
+        return;
+      }
+      if (action === "start") showPointTooltip(0);
+      else if (action === "end") showPointTooltip(coords.length - 1);
+      else if (action === "prev") {
+        const next = state.chartFocusIdx <= 0 ? coords.length - 1 : state.chartFocusIdx - 1;
+        showPointTooltip(next);
+      } else if (action === "next") {
+        const next = state.chartFocusIdx < 0 || state.chartFocusIdx >= coords.length - 1 ? 0 : state.chartFocusIdx + 1;
+        showPointTooltip(next);
+      }
+    };
   }
 
   // Converter
@@ -1089,7 +1280,7 @@
       const sell = entry?.[tier]?.sell ?? null;
       if (sell === null || sell <= 0) {
         outEl.textContent = "—";
-        infoEl.textContent = `${to} has no quoted ${tier.replace("_", " ")} sell rate`;
+        infoEl.textContent = `${to} has no quoted ${getTierLabel(tier)} sell rate`;
         return;
       }
       const applyOffset = tier === "e_rate" && getBankMeta(state.bank).hasAppOffset;
@@ -1102,8 +1293,8 @@
       const result = amount / rateUsed;
       outEl.textContent = `${formatAmount(result, to)} ${to}`;
       infoEl.textContent = applyOffset
-        ? `1 ${to} = ${formatIdrRate(rateUsed)} IDR (e-Rate Sell ${formatIdrRate(sell)} ${state.offsetIdr >= 0 ? "+" : ""}${state.offsetIdr} offset)`
-        : `1 ${to} = ${formatIdrRate(rateUsed)} IDR (${tier.replace("_", " ")} sell)`;
+        ? `1 ${to} = ${formatIdrRate(rateUsed)} IDR (Sell ${formatIdrRate(sell)} ${state.offsetIdr >= 0 ? "+" : ""}${state.offsetIdr})`
+        : `1 ${to} = ${formatIdrRate(rateUsed)} IDR (${getTierLabel(tier)} sell)`;
       return;
     }
 
@@ -1112,12 +1303,12 @@
       const buy = entry?.[tier]?.buy ?? null;
       if (buy === null || buy <= 0) {
         outEl.textContent = "—";
-        infoEl.textContent = `${from} has no quoted ${tier.replace("_", " ")} buy rate`;
+        infoEl.textContent = `${from} has no quoted ${getTierLabel(tier)} buy rate`;
         return;
       }
       const result = amount * buy;
       outEl.textContent = `${formatAmount(result, "IDR")} IDR`;
-      infoEl.textContent = `1 ${from} = ${formatIdrRate(buy)} IDR (${tier.replace("_", " ")} buy)`;
+      infoEl.textContent = `1 ${from} = ${formatIdrRate(buy)} IDR (${getTierLabel(tier)} buy)`;
       return;
     }
 
@@ -1128,7 +1319,7 @@
     const toSellRaw = toEntry?.[tier]?.sell ?? null;
     if (fromBuy === null || toSellRaw === null || fromBuy <= 0 || toSellRaw <= 0) {
       outEl.textContent = "—";
-      infoEl.textContent = `Missing ${tier.replace("_", " ")} quote for cross conversion`;
+      infoEl.textContent = `Missing ${getTierLabel(tier)} quote for cross conversion`;
       return;
     }
     const applyOffset = tier === "e_rate" && getBankMeta(state.bank).hasAppOffset;
@@ -1148,22 +1339,14 @@
   // Board table
   function getSortValue(entry, col) {
     switch (col) {
-      case "currency":
-        return entry.currency;
-      case "e_rate_buy":
-        return entry.e_rate.buy;
-      case "e_rate_sell":
-        return entry.e_rate.sell;
-      case "tt_counter_buy":
-        return entry.tt_counter.buy;
-      case "tt_counter_sell":
-        return entry.tt_counter.sell;
-      case "bank_notes_buy":
-        return entry.bank_notes.buy;
-      case "bank_notes_sell":
-        return entry.bank_notes.sell;
-      default:
-        return entry.currency;
+      case "currency": return entry.currency;
+      case "e_rate_buy": return entry.e_rate.buy;
+      case "e_rate_sell": return entry.e_rate.sell;
+      case "tt_counter_buy": return entry.tt_counter.buy;
+      case "tt_counter_sell": return entry.tt_counter.sell;
+      case "bank_notes_buy": return entry.bank_notes.buy;
+      case "bank_notes_sell": return entry.bank_notes.sell;
+      default: return entry.currency;
     }
   }
 
@@ -1176,7 +1359,7 @@
     if (rawQuery) {
       const bankAlias = getBankMeta(state.bank).aliasTo[rawQuery] || aliasQuery;
       rows = rows.filter((entry) => {
-        const name = (CURRENCY_NAMES[entry.currency] || (entry.currency === "CNY" ? "Chinese Yuan RMB" : "")).toUpperCase();
+        const name = (CURRENCY_NAMES[entry.currency] || "").toUpperCase();
         return (
           entry.currency.includes(rawQuery) ||
           name.includes(rawQuery) ||
@@ -1199,16 +1382,16 @@
 
     $("board-count").textContent = String(rows.length);
 
-    // Update sort indicators
-    document.querySelectorAll(".sort-btn").forEach((btn) => {
-      const col = btn.getAttribute("data-sort");
+    // Update sort indicators & ARIA sort attributes
+    document.querySelectorAll(".rates-table th[data-sort-col]").forEach((th) => {
+      const col = th.getAttribute("data-sort-col");
       const active = col === state.sortCol;
-      btn.classList.toggle("active", active);
-      btn.querySelector(".sort-ind").textContent = active
-        ? state.sortDir === "asc"
-          ? "▲"
-          : "▼"
-        : "";
+      th.setAttribute("aria-sort", active ? (state.sortDir === "asc" ? "ascending" : "descending") : "none");
+      const btn = th.querySelector(".sort-btn");
+      if (btn) {
+        btn.classList.toggle("active", active);
+        btn.querySelector(".sort-ind").textContent = active ? (state.sortDir === "asc" ? "▲" : "▼") : "";
+      }
     });
 
     if (rows.length === 0) {
@@ -1227,7 +1410,9 @@
       .map((entry) => {
         const pinned = entry.currency === state.pinned;
         const hit = isTargetHit(entry.currency);
-        const cls = [pinned ? "is-pinned" : "", hit ? "is-target-hit" : ""].filter(Boolean).join(" ");
+        const tick = state.tickDeltas.get(entry.currency);
+        const flashCls = tick ? (tick.dir === "up" ? "flash-up" : "flash-down") : "";
+        const cls = [pinned ? "is-pinned" : "", hit ? "is-target-hit" : "", flashCls].filter(Boolean).join(" ");
         const name = CURRENCY_NAMES[entry.currency] || "";
         const hitPill = hit ? `<span class="cur-hit-pill">HIT</span>` : "";
         return `
@@ -1255,9 +1440,9 @@
     const upper = String(code || "").toUpperCase();
     if (!state.ratesByCurrency.has(upper)) return;
     state.pinned = upper;
+    state.chartFocusIdx = -1;
     lsSet(STORAGE_KEYS.pinned, upper);
 
-    // Keep converter foreign currency convenient when pinning a new row
     if (state.convFrom === "IDR") {
       state.convTo = upper;
     } else {
@@ -1275,14 +1460,29 @@
   // Event bindings
   function bindEvents() {
     $("theme-toggle").addEventListener("click", () => {
-      applyTheme(state.theme === "dark" ? "light" : "dark");
+      const next = state.theme === "dark" ? "light" : "dark";
+      applyTheme(next);
+      showToast(`${next === "dark" ? "Dark" : "Light"} theme enabled`);
     });
 
     $("refresh-btn").addEventListener("click", () => {
       fetchRatesAndHealth();
     });
 
+    $("live-pause-btn").addEventListener("click", () => {
+      state.livePaused = !state.livePaused;
+      updateLivePauseUi();
+      renderFreshness();
+      showToast(state.livePaused ? "Live auto-refresh paused" : "Live auto-refresh resumed");
+    });
+
     $("error-dismiss-btn").addEventListener("click", hideError);
+
+    // Hero best-bank arbitrage quick switch
+    $("hero-best-bank-pill").addEventListener("click", (e) => {
+      const target = e.currentTarget.getAttribute("data-target-bank");
+      if (target) switchBank(target);
+    });
 
     // Bank selector clicks
     const bankStrip = $("bank-selector-pills");
@@ -1335,9 +1535,7 @@
       if (e.target.value === "" || e.target.value === "-") return;
       updateOffset(e.target.value);
     });
-    $("offset-input").addEventListener("change", (e) => {
-      updateOffset(e.target.value);
-    });
+    $("offset-input").addEventListener("change", (e) => updateOffset(e.target.value));
     $("offset-dec").addEventListener("click", () => updateOffset(state.offsetIdr - 1));
     $("offset-inc").addEventListener("click", () => updateOffset(state.offsetIdr + 1));
 
@@ -1348,6 +1546,7 @@
       renderChart();
       renderBoard();
       renderQuickStrip();
+      showToast(e.target.checked ? `Target alert enabled for ${state.pinned}` : `Target alert paused for ${state.pinned}`);
       if (e.target.checked) checkAndTriggerAlert(state.pinned);
     });
 
@@ -1358,9 +1557,7 @@
       renderBoard();
       renderQuickStrip();
     });
-    $("alert-target").addEventListener("change", () => {
-      checkAndTriggerAlert(state.pinned);
-    });
+    $("alert-target").addEventListener("change", () => checkAndTriggerAlert(state.pinned));
 
     $("alert-basis").addEventListener("change", (e) => {
       saveAlertConfig(state.pinned, { basis: e.target.value });
@@ -1382,7 +1579,7 @@
         updateNotifyUi();
       } else if (Notification.permission === "granted") {
         try {
-          new Notification("kurs.api.id Alerts Active", {
+          new Notification("cekkurs.my.id Alerts Active", {
             body: `Browser notifications enabled for ${state.pinned} target alerts.`,
           });
         } catch {
@@ -1398,6 +1595,31 @@
       if (state.chimeEnabled) playChime();
     });
 
+    // Chart Buy overlay toggle
+    const buyToggle = $("chart-show-buy");
+    buyToggle.setAttribute("aria-pressed", String(state.chartShowBuy));
+    buyToggle.addEventListener("click", () => {
+      state.chartShowBuy = !state.chartShowBuy;
+      lsSet(STORAGE_KEYS.chartShowBuy, state.chartShowBuy);
+      buyToggle.setAttribute("aria-pressed", String(state.chartShowBuy));
+      renderChart();
+    });
+
+    // Keyboard chart navigation
+    const chartContainer = $("chart-container");
+    chartContainer.addEventListener("keydown", (e) => {
+      const inspect = chartContainer._chartInspect;
+      if (!inspect) return;
+      if (e.key === "ArrowLeft") { e.preventDefault(); inspect("prev"); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); inspect("next"); }
+      else if (e.key === "Home") { e.preventDefault(); inspect("start"); }
+      else if (e.key === "End") { e.preventDefault(); inspect("end"); }
+      else if (e.key === "Escape") { inspect("hide"); }
+    });
+    chartContainer.addEventListener("blur", () => {
+      if (chartContainer._chartInspect) chartContainer._chartInspect("hide");
+    });
+
     // Chart range tabs
     document.querySelectorAll(".tab-btn[data-range]").forEach((btn) => {
       const range = btn.getAttribute("data-range");
@@ -1407,6 +1629,7 @@
 
       btn.addEventListener("click", () => {
         state.chartRange = range;
+        state.chartFocusIdx = -1;
         lsSet(STORAGE_KEYS.chartRange, range);
         document.querySelectorAll(".tab-btn[data-range]").forEach((b) => {
           const isAct = b.getAttribute("data-range") === range;
@@ -1457,13 +1680,12 @@
       if (!txt || txt === "—") return;
       try {
         await navigator.clipboard.writeText(txt);
-        const btn = $("conv-copy-btn");
-        btn.textContent = "Copied";
-        setTimeout(() => {
-          btn.textContent = "Copy";
-        }, 1200);
+        const label = $("conv-copy-label");
+        label.textContent = "Copied";
+        showToast(`Copied ${txt}`);
+        setTimeout(() => { label.textContent = "Copy"; }, 1400);
       } catch {
-        // ignore clipboard denial
+        showToast("Clipboard permission denied");
       }
     });
 
@@ -1471,6 +1693,15 @@
     $("board-search").addEventListener("input", (e) => {
       state.search = e.target.value;
       renderBoard();
+    });
+
+    // Global "/" shortcut to focus search
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      e.preventDefault();
+      $("board-search").focus();
     });
 
     document.querySelectorAll(".sort-btn").forEach((btn) => {
@@ -1509,15 +1740,19 @@
       resizeTimer = setTimeout(() => renderChart(), 120);
     });
 
-    // Visibility-aware polling (60s ONLY when visible)
+    // Visibility-aware live polling (respects Pause toggle)
     setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (document.visibilityState === "visible" && !state.livePaused) {
         fetchRatesAndHealth();
       }
     }, POLL_INTERVAL_MS);
 
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && Date.now() - state.lastFetchAt >= POLL_INTERVAL_MS) {
+      if (
+        document.visibilityState === "visible" &&
+        !state.livePaused &&
+        Date.now() - state.lastFetchAt >= POLL_INTERVAL_MS
+      ) {
         fetchRatesAndHealth();
       }
     });
@@ -1533,6 +1768,7 @@
     applyTheme(state.theme);
     updateNotifyUi();
     updateChimeUi();
+    updateLivePauseUi();
     bindEvents();
     fetchRatesAndHealth();
   }

@@ -169,75 +169,189 @@ function latestTimestamp(
   return latest;
 }
 
+const SHARED_SUBPAGE_CSS = `
+  :root, [data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #020617; --bg-subtle: #090d1a; --surface: #0e1223; --surface-glass: rgba(14,18,35,0.85);
+    --surface-2: #1a1e2f; --surface-hover: #232a40; --border: #26324a; --border-strong: #334155;
+    --text: #f8fafc; --text-secondary: #cbd5e1; --text-muted: #94a3b8;
+    --accent: #22c55e; --accent-soft: rgba(34,197,94,0.14); --accent-border: rgba(34,197,94,0.48);
+    --on-accent: #052010; --sky: #38bdf8; --sky-soft: rgba(56,189,248,0.14); --sky-border: rgba(56,189,248,0.42);
+    --amber: #f59e0b; --amber-soft: rgba(245,158,11,0.14); --amber-border: rgba(245,158,11,0.42);
+    --rose: #ef4444; --rose-soft: rgba(239,68,68,0.14); --rose-border: rgba(239,68,68,0.45);
+    --bar-track: #1e293b; --shadow-sm: 0 2px 10px rgba(0,0,0,0.32);
+    --bg-radial: radial-gradient(900px 420px at 14% -8%, rgba(34,197,94,0.07), transparent 60%),
+                 radial-gradient(760px 360px at 88% -6%, rgba(56,189,248,0.06), transparent 58%);
+  }
+  [data-theme="light"] {
+    color-scheme: light;
+    --bg: #f8fafc; --bg-subtle: #f1f5f9; --surface: #ffffff; --surface-glass: rgba(255,255,255,0.88);
+    --surface-2: #f1f5f9; --surface-hover: #e2e8f0; --border: #cbd5e1; --border-strong: #94a3b8;
+    --text: #0f172a; --text-secondary: #334155; --text-muted: #475569;
+    --accent: #15803d; --accent-soft: rgba(21,128,61,0.1); --accent-border: rgba(21,128,61,0.45);
+    --on-accent: #ffffff; --sky: #0369a1; --sky-soft: rgba(3,105,161,0.1); --sky-border: rgba(3,105,161,0.4);
+    --amber: #b45309; --amber-soft: rgba(180,83,9,0.1); --amber-border: rgba(180,83,9,0.38);
+    --rose: #dc2626; --rose-soft: rgba(220,38,38,0.1); --rose-border: rgba(220,38,38,0.4);
+    --bar-track: #e2e8f0; --shadow-sm: 0 1px 4px rgba(15,23,42,0.06);
+    --bg-radial: radial-gradient(900px 420px at 14% -8%, rgba(21,128,61,0.05), transparent 60%),
+                 radial-gradient(760px 360px at 88% -6%, rgba(3,105,161,0.05), transparent 58%);
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { scroll-padding-top: 88px; overflow-x: clip; }
+  body {
+    margin: 0; font-family: "Fira Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-size: 14px; line-height: 1.5; background-color: var(--bg); background-image: var(--bg-radial);
+    background-attachment: fixed; color: var(--text); min-height: 100vh; overflow-x: clip;
+  }
+  .mono { font-family: "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }
+  .skip-link { position: fixed; top: -100px; left: 16px; z-index: 1000; padding: 10px 16px; border-radius: 8px; background: var(--accent); color: var(--on-accent); font-weight: 700; text-decoration: none; }
+  .skip-link:focus { top: 12px; outline: 2px solid var(--text); outline-offset: 2px; }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 12px 20px 48px; }
+  .topbar {
+    position: sticky; top: 10px; z-index: 50; display: flex; flex-wrap: wrap; align-items: center;
+    justify-content: space-between; gap: 12px 16px; padding: 10px 14px; margin-bottom: 20px;
+    background: var(--surface-glass); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-sm);
+  }
+  .brand-link { display: inline-flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; }
+  .brand-mark { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 9px; background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent); }
+  .brand-text { display: flex; flex-direction: column; line-height: 1.15; }
+  .brand-name { font-family: "Fira Code", monospace; font-weight: 700; font-size: 15px; }
+  .brand-sub { font-size: 10.5px; font-weight: 600; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .topbar-nav { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); }
+  .nav-link { display: inline-flex; align-items: center; height: 28px; padding: 0 11px; border-radius: 7px; color: var(--text-secondary); font-size: 12.5px; font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .nav-link:hover { background: var(--surface-hover); color: var(--text); }
+  .nav-link.is-current { background: var(--surface); color: var(--accent); box-shadow: var(--shadow-sm); }
+  .theme-btn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); cursor: pointer; }
+  .theme-btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  [data-theme="dark"] .icon-sun { display: block; } [data-theme="dark"] .icon-moon { display: none; }
+  [data-theme="light"] .icon-sun { display: none; } [data-theme="light"] .icon-moon { display: block; }
+  h1 { margin: 0 0 4px; font-family: "Fira Code", monospace; font-size: 24px; letter-spacing: -0.02em; }
+  .page-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 18px; }
+  .sub { color: var(--text-muted); margin: 0; font-size: 13.5px; }
+  .pill-links { display: flex; gap: 8px; flex-wrap: wrap; }
+  .pill-link { display: inline-flex; align-items: center; height: 30px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--sky); font-family: "Fira Code", monospace; font-size: 12px; text-decoration: none; }
+  .pill-link:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px; box-shadow: var(--shadow-sm); }
+  .foot { margin-top: 28px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-muted); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+  .foot a { color: var(--sky); text-decoration: none; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; } }
+  @media (max-width: 720px) { .wrap { padding: 10px 12px 32px; } .topbar { top: 6px; } }
+`;
+
+function renderSubpageTopbar(active: "status" | "docs"): string {
+  return `<a href="#main-content" class="skip-link">Skip to main content</a>
+  <header class="topbar" role="banner">
+    <a href="/" class="brand-link" aria-label="cekkurs.my.id home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" width="18" height="18"><path d="M4 17l5-6 4 4 7-9"/><path d="M16 6h4v4"/></svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-name">cekkurs.my.id</span>
+        <span class="brand-sub">Multi-Bank Live FX</span>
+      </span>
+    </a>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="Primary">
+        <a href="/" class="nav-link">Dashboard</a>
+        <a href="/status" class="nav-link${active === "status" ? " is-current" : ""}"${active === "status" ? ' aria-current="page"' : ""}>Status</a>
+        <a href="/docs" class="nav-link${active === "docs" ? " is-current" : ""}"${active === "docs" ? ' aria-current="page"' : ""}>API Docs</a>
+      </nav>
+      <button id="theme-toggle" class="theme-btn" type="button" title="Toggle light or dark theme" aria-label="Toggle light or dark theme">
+        <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+    </div>
+  </header>`;
+}
+
+const SUBPAGE_THEME_HEAD_SCRIPT = `<link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23020617'/><rect x='1' y='1' width='30' height='30' rx='7' fill='none' stroke='%2322C55E' stroke-width='2'/><path d='M8 21l5-6 4 4 7-9' fill='none' stroke='%2322C55E' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/><circle cx='24' cy='10' r='2' fill='%2322C55E'/></svg>">
+  <script>try{const t=JSON.parse(localStorage.getItem("kurs_theme"));if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch{}</script>`;
+
+const SUBPAGE_THEME_TOGGLE_JS = `document.getElementById("theme-toggle").addEventListener("click",()=>{const next=document.documentElement.getAttribute("data-theme")==="light"?"dark":"light";document.documentElement.setAttribute("data-theme",next);try{localStorage.setItem("kurs_theme",JSON.stringify(next));}catch{}});`;
+
 function renderDocsHtml(): string {
   return `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>cekkurs.my.id — API Docs</title>
+  ${SUBPAGE_THEME_HEAD_SCRIPT}
   <style>
-    :root { color-scheme: dark; }
-    body {
-      margin: 0;
-      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: #0b1020;
-      color: #e5e7eb;
-      line-height: 1.5;
+    ${SHARED_SUBPAGE_CSS}
+    .auth-note {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 18px;
+      padding: 13px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+      margin-bottom: 16px; font-size: 13px; color: var(--text-secondary);
     }
-    .wrap { max-width: 960px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
-    h1 { margin: 0 0 0.25rem; font-size: 1.75rem; }
-    .sub { color: #9ca3af; margin: 0 0 1.5rem; font-size: 0.95rem; }
-    .top-links { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
-    .top-links a {
-      color: #60a5fa; text-decoration: none; font-size: 0.9rem;
-      border: 1px solid #26314f; border-radius: 6px; padding: 0.35rem 0.75rem;
-      background: #111933;
-    }
-    .card {
-      background: #111933; border: 1px solid #26314f; border-radius: 10px;
-      padding: 1rem 1.2rem; margin-bottom: 1rem;
-    }
-    .row { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+    .auth-note code { font-family: "Fira Code", monospace; color: var(--accent); background: var(--accent-soft); padding: 1px 6px; border-radius: 5px; font-size: 12px; }
+    .ep-card { margin-bottom: 12px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
     .method {
-      display: inline-block; font-size: 0.75rem; font-weight: 700;
-      padding: 0.15rem 0.5rem; border-radius: 4px; background: #064e3b; color: #6ee7b7;
-      margin-right: 0.5rem;
+      display: inline-block; font-family: "Fira Code", monospace; font-size: 11px; font-weight: 700;
+      padding: 2px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent);
+      border: 1px solid var(--accent-border);
     }
-    .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.95rem; }
-    .summary { color: #9ca3af; font-size: 0.9rem; margin: 0.4rem 0 0; }
-    button {
-      background: #2563eb; color: #fff; border: 0; border-radius: 6px;
-      padding: 0.35rem 0.8rem; font-size: 0.85rem; cursor: pointer;
+    .path { font-family: "Fira Code", monospace; font-size: 13.5px; font-weight: 600; word-break: break-word; }
+    .summary { color: var(--text-muted); font-size: 13px; margin: 7px 0 0; }
+    .btn-group { display: flex; gap: 6px; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 11px;
+      border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2);
+      color: var(--text); font-size: 12px; font-weight: 600; cursor: pointer;
     }
-    button:hover { background: #1d4ed8; }
-    .params { margin-top: 0.6rem; font-size: 0.85rem; color: #cbd5e1; }
-    .params code { color: #93c5fd; }
+    .btn:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+    .btn-primary { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent); }
+    .btn-primary:hover { background: rgba(34,197,94,0.22); }
+    .params { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
+    .params code { font-family: "Fira Code", monospace; color: var(--sky); }
+    .curl-box {
+      margin-top: 9px; padding: 8px 11px; border-radius: 8px; background: var(--bg-subtle);
+      border: 1px solid var(--border); font-family: "Fira Code", monospace; font-size: 11.5px;
+      color: var(--text-secondary); overflow-x: auto; white-space: nowrap;
+    }
     pre {
-      margin: 0.75rem 0 0; padding: 0.75rem; border-radius: 8px;
-      background: #070b16; border: 1px solid #1e293b; overflow-x: auto;
-      font-size: 0.8rem; max-height: 320px; display: none;
-    }
-    .notice {
-      margin-top: 2rem; font-size: 0.8rem; color: #94a3b8;
-      border-top: 1px solid #1e293b; padding-top: 1rem;
+      margin: 10px 0 0; padding: 11px 12px; border-radius: 8px; background: var(--bg-subtle);
+      border: 1px solid var(--border); overflow-x: auto; font-family: "Fira Code", monospace;
+      font-size: 11.5px; line-height: 1.5; max-height: 320px; display: none; color: var(--text);
     }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>cekkurs.my.id API</h1>
-    <p class="sub">Unofficial, indicative Indonesian multi-bank FX rate API (BCA, CIMB Niaga, OCBC Indonesia).</p>
-    <div class="top-links">
-      <a href="/">← Dashboard</a>
-      <a href="/status">Status</a>
-      <a href="/openapi.json">openapi.json</a>
-      <a href="/health">/health</a>
-    </div>
-    <div id="endpoints">Loading OpenAPI spec…</div>
-    <p class="notice">${DISCLAIMER}</p>
+    ${renderSubpageTopbar("docs")}
+    <main id="main-content" tabindex="-1">
+      <div class="page-head">
+        <div>
+          <h1>cekkurs.my.id API</h1>
+          <p class="sub">Unofficial, indicative Indonesian multi-bank FX rate API (BCA, CIMB Niaga, OCBC Indonesia).</p>
+        </div>
+        <div class="pill-links">
+          <a class="pill-link" href="/openapi.json">openapi.json</a>
+          <a class="pill-link" href="/status.json">status.json</a>
+          <a class="pill-link" href="/health">/health</a>
+        </div>
+      </div>
+      <div class="auth-note">
+        <div><strong>Rate Limiting:</strong> Anonymous requests default to <code>60 req/min</code> per IP. Pass optional <code>X-API-Key: kk_live_...</code> for higher tiers.</div>
+        <div class="mono" style="font-size:11.5px;color:var(--text-muted);">Base: https://api.cekkurs.my.id</div>
+      </div>
+      <div id="endpoints" class="card">Loading OpenAPI 3.1 specification…</div>
+    </main>
+    <footer class="foot">
+      <span>${DISCLAIMER}</span>
+      <span><a href="/">Dashboard</a> · <a href="/status">Status</a> · <a href="/openapi.json">OpenAPI 3.1</a></span>
+    </footer>
   </div>
   <script>
+    ${SUBPAGE_THEME_TOGGLE_JS}
     const SAMPLES = {
       "/health": "/health",
       "/status.json": "/status.json",
@@ -252,16 +366,16 @@ function renderDocsHtml(): string {
     fetch("/openapi.json")
       .then((r) => r.json())
       .then((spec) => {
+        root.className = "";
         root.textContent = "";
         Object.entries(spec.paths || {}).forEach(([path, methods]) => {
           Object.entries(methods).forEach(([method, op]) => {
             const card = document.createElement("div");
-            card.className = "card";
-
+            card.className = "card ep-card";
             const row = document.createElement("div");
             row.className = "row";
-
             const left = document.createElement("div");
+            left.className = "left";
             const badge = document.createElement("span");
             badge.className = "method";
             badge.textContent = method.toUpperCase();
@@ -272,7 +386,24 @@ function renderDocsHtml(): string {
             left.appendChild(pathEl);
 
             const sampleUrl = SAMPLES[path] || path;
+            const curlCmd = 'curl -s "https://api.cekkurs.my.id' + sampleUrl + '"';
+            const btns = document.createElement("div");
+            btns.className = "btn-group";
+            const copyBtn = document.createElement("button");
+            copyBtn.className = "btn";
+            copyBtn.type = "button";
+            copyBtn.textContent = "Copy curl";
+            copyBtn.addEventListener("click", async () => {
+              try {
+                await navigator.clipboard.writeText(curlCmd);
+                copyBtn.textContent = "Copied";
+                setTimeout(() => { copyBtn.textContent = "Copy curl"; }, 1200);
+              } catch {}
+            });
+
             const btn = document.createElement("button");
+            btn.className = "btn btn-primary";
+            btn.type = "button";
             btn.textContent = "Try it";
 
             const pre = document.createElement("pre");
@@ -288,8 +419,10 @@ function renderDocsHtml(): string {
               }
             });
 
+            btns.appendChild(copyBtn);
+            btns.appendChild(btn);
             row.appendChild(left);
-            row.appendChild(btn);
+            row.appendChild(btns);
             card.appendChild(row);
 
             const summary = document.createElement("p");
@@ -307,13 +440,15 @@ function renderDocsHtml(): string {
                 const code = document.createElement("code");
                 code.textContent = p.name + (p.required ? "*" : "");
                 pDiv.appendChild(code);
-                if (idx < op.parameters.length - 1) {
-                  pDiv.appendChild(document.createTextNode(", "));
-                }
+                if (idx < op.parameters.length - 1) pDiv.appendChild(document.createTextNode(", "));
               });
               card.appendChild(pDiv);
             }
 
+            const curlBox = document.createElement("div");
+            curlBox.className = "curl-box";
+            curlBox.textContent = curlCmd;
+            card.appendChild(curlBox);
             card.appendChild(pre);
             root.appendChild(card);
           });
@@ -329,110 +464,103 @@ function renderDocsHtml(): string {
 
 function renderStatusHtml(): string {
   return `<!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>cekkurs.my.id — Service Status</title>
+  ${SUBPAGE_THEME_HEAD_SCRIPT}
   <style>
-    :root { color-scheme: dark; }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-      background: #0a0e16;
-      color: #eef3f9;
-      line-height: 1.5;
-    }
-    .wrap { max-width: 1020px; margin: 0 auto; padding: 2rem 1.25rem 4rem; }
-    .top { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.5rem; }
-    h1 { margin: 0; font-size: 1.65rem; }
-    .sub { color: #7f91ac; margin: 0.25rem 0 0; font-size: 0.92rem; }
-    .links { display: flex; gap: 0.6rem; flex-wrap: wrap; }
-    .links a {
-      color: #38bdf8; text-decoration: none; font-size: 0.85rem;
-      border: 1px solid #243149; border-radius: 8px; padding: 0.4rem 0.75rem; background: #121926;
-    }
+    ${SHARED_SUBPAGE_CSS}
     .banner {
-      display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
-      padding: 1rem 1.2rem; border-radius: 12px; border: 1px solid #243149; background: #121926; margin-bottom: 1.25rem;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 15px 18px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface); margin-bottom: 16px;
     }
+    .banner-left { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .pill {
-      display: inline-flex; align-items: center; gap: 0.45rem;
-      padding: 0.3rem 0.8rem; border-radius: 999px; font-size: 0.85rem; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.04em; background: #182233; color: #b6c4d8; border: 1px solid #243149;
+      display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+      font-family: "Fira Code", monospace; font-size: 11px; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.04em; background: var(--surface-2); color: var(--text-secondary); border: 1px solid var(--border);
     }
-    .pill.ok { background: rgba(16,185,129,0.14); color: #10b981; border-color: rgba(16,185,129,0.4); }
-    .pill.warn { background: rgba(245,158,11,0.14); color: #f59e0b; border-color: rgba(245,158,11,0.4); }
-    .pill.err { background: rgba(244,63,94,0.14); color: #f43f5e; border-color: rgba(244,63,94,0.4); }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 1rem; margin-bottom: 1.5rem; }
-    .card {
-      background: #121926; border: 1px solid #243149; border-radius: 12px; padding: 1rem 1.15rem;
-    }
-    .card-head { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; margin-bottom: 0.65rem; }
-    .bank-name { font-weight: 700; font-size: 1rem; }
-    .bank-code { font-size: 0.78rem; color: #7f91ac; text-transform: uppercase; font-family: ui-monospace, monospace; }
-    .kv { display: flex; justify-content: space-between; font-size: 0.85rem; padding: 0.2rem 0; color: #b6c4d8; }
-    .kv strong { color: #eef3f9; font-variant-numeric: tabular-nums; }
-    .err-msg { margin-top: 0.5rem; font-size: 0.8rem; color: #f43f5e; word-break: break-word; }
-    h2 { font-size: 1.1rem; margin: 1.5rem 0 0.75rem; }
-    .table-wrap { overflow-x: auto; background: #121926; border: 1px solid #243149; border-radius: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
-    th, td { text-align: left; padding: 0.6rem 0.85rem; border-bottom: 1px solid #1f2b41; white-space: nowrap; }
-    th { color: #7f91ac; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; background: #182233; }
+    .pill-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+    .pill.ok { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-border); }
+    .pill.warn { background: var(--amber-soft); color: var(--amber); border-color: var(--amber-border); }
+    .pill.err { background: var(--rose-soft); color: var(--rose); border-color: var(--rose-border); }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; margin-bottom: 22px; }
+    .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 12px; }
+    .bank-name { font-weight: 700; font-size: 15px; }
+    .bank-code { font-size: 11px; color: var(--text-muted); text-transform: uppercase; font-family: "Fira Code", monospace; }
+    .uptime-bar { height: 7px; border-radius: 999px; background: var(--bar-track); overflow: hidden; margin: 10px 0 12px; }
+    .uptime-fill { height: 100%; border-radius: 999px; background: var(--accent); }
+    .uptime-fill.warn { background: var(--amber); }
+    .uptime-fill.err { background: var(--rose); }
+    .kv { display: flex; justify-content: space-between; font-size: 12.5px; padding: 4px 0; color: var(--text-secondary); border-bottom: 1px solid rgba(148,163,184,0.1); }
+    .kv:last-of-type { border-bottom: none; }
+    .kv strong { font-family: "Fira Code", monospace; color: var(--text); font-weight: 600; }
+    .err-msg { margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: var(--rose-soft); font-size: 11.5px; color: var(--rose); word-break: break-word; }
+    h2 { font-family: "Fira Code", monospace; font-size: 15px; margin: 0 0 10px; }
+    .table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--text-muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; background: var(--surface-2); }
+    td.mono-cell { font-family: "Fira Code", monospace; font-variant-numeric: tabular-nums; }
     tr:last-child td { border-bottom: none; }
-    .st-ok { color: #10b981; font-weight: 600; }
-    .st-err { color: #f43f5e; font-weight: 600; }
-    .foot { margin-top: 1.75rem; font-size: 0.8rem; color: #7f91ac; }
+    .st-ok { color: var(--accent); font-weight: 700; font-family: "Fira Code", monospace; }
+    .st-err { color: var(--rose); font-weight: 700; font-family: "Fira Code", monospace; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <div class="top">
-      <div>
-        <h1>cekkurs.my.id Status</h1>
-        <p class="sub">Real-time multi-bank scraper health, poller schedules, and 24-hour uptime</p>
+    ${renderSubpageTopbar("status")}
+    <main id="main-content" tabindex="-1">
+      <div class="page-head">
+        <div>
+          <h1>Service Status</h1>
+          <p class="sub">Real-time multi-bank scraper health, poller schedules, and 24-hour uptime</p>
+        </div>
+        <div class="pill-links">
+          <a class="pill-link" href="/status.json">status.json</a>
+          <a class="pill-link" href="/health">/health</a>
+        </div>
       </div>
-      <div class="links">
-        <a href="/">← Dashboard</a>
-        <a href="/docs">API Docs</a>
-        <a href="/status.json">status.json</a>
-        <a href="/health">/health</a>
+
+      <div class="banner" role="status" aria-live="polite">
+        <div class="banner-left">
+          <span id="overall-pill" class="pill"><span class="pill-dot" aria-hidden="true"></span><span id="overall-text">Loading…</span></span>
+          <span id="market-label" style="font-size:13px;color:var(--text-secondary);"></span>
+        </div>
+        <div id="generated-at" class="mono" style="font-size:11.5px;color:var(--text-muted);"></div>
       </div>
-    </div>
 
-    <div class="banner">
-      <div>
-        <span id="overall-pill" class="pill">Loading…</span>
-        <span id="market-label" style="margin-left:0.75rem;font-size:0.88rem;color:#b6c4d8;"></span>
+      <div id="banks-grid" class="grid"></div>
+
+      <h2>Recent Scrape Runs</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Time (UTC)</th>
+              <th scope="col">Bank</th>
+              <th scope="col">Trigger</th>
+              <th scope="col">Status</th>
+              <th scope="col">HTTP</th>
+              <th scope="col">Rates</th>
+              <th scope="col">Error</th>
+            </tr>
+          </thead>
+          <tbody id="runs-tbody">
+            <tr><td colspan="7" style="color:var(--text-muted);text-align:center;padding:24px;">Loading…</td></tr>
+          </tbody>
+        </table>
       </div>
-      <div id="generated-at" style="font-size:0.8rem;color:#7f91ac;"></div>
-    </div>
-
-    <div id="banks-grid" class="grid"></div>
-
-    <h2>Recent Scrape Runs</h2>
-    <div class="table-wrap">
-      <table>
-        <thead>
-          <tr>
-            <th>Time (UTC)</th>
-            <th>Bank</th>
-            <th>Trigger</th>
-            <th>Status</th>
-            <th>HTTP</th>
-            <th>Rates</th>
-            <th>Error</th>
-          </tr>
-        </thead>
-        <tbody id="runs-tbody">
-          <tr><td colspan="7" style="color:#7f91ac;text-align:center;padding:1.25rem;">Loading…</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <p class="foot">${DISCLAIMER}</p>
+    </main>
+    <footer class="foot">
+      <span>${DISCLAIMER}</span>
+      <span><a href="/">Dashboard</a> · <a href="/docs">API Docs</a> · <a href="/status.json">status.json</a></span>
+    </footer>
   </div>
   <script>
+    ${SUBPAGE_THEME_TOGGLE_JS}
     function mk(tag, cls, text) {
       const el = document.createElement(tag);
       if (cls) el.className = cls;
@@ -449,8 +577,10 @@ function renderStatusHtml(): string {
       const res = await fetch("/status.json", { cache: "no-store" });
       const data = await res.json();
       const pill = document.getElementById("overall-pill");
-      pill.textContent = data.overall_status || "unknown";
-      pill.className = "pill " + (data.overall_status === "operational" ? "ok" : data.overall_status === "outage" ? "err" : "warn");
+      const text = document.getElementById("overall-text");
+      const st = data.overall_status || "unknown";
+      text.textContent = st;
+      pill.className = "pill " + (st === "operational" ? "ok" : st === "outage" ? "err" : "warn");
       document.getElementById("market-label").textContent = data.market_hours_wib ? "WIB Market Hours (Active Polling)" : "Off-Hours (Reduced Polling)";
       document.getElementById("generated-at").textContent = "Updated: " + (data.generated_at || "—");
 
@@ -462,15 +592,26 @@ function renderStatusHtml(): string {
         const left = mk("div");
         left.appendChild(mk("div", "bank-name", b.name));
         left.appendChild(mk("div", "bank-code", b.code));
-        const bPill = mk("span", "pill " + (b.health === "healthy" && !b.stale ? "ok" : b.health === "failing" ? "err" : "warn"), b.stale && b.health === "healthy" ? "stale" : b.health);
+        const bCls = b.health === "healthy" && !b.stale ? "ok" : b.health === "failing" ? "err" : "warn";
+        const bPill = mk("span", "pill " + bCls);
+        bPill.appendChild(mk("span", "pill-dot"));
+        bPill.appendChild(mk("span", "", b.stale && b.health === "healthy" ? "stale" : b.health));
         head.appendChild(left);
         head.appendChild(bPill);
         card.appendChild(head);
-        card.appendChild(kv("Age", b.age_seconds !== null ? b.age_seconds + "s" : "—"));
+
+        const up = b.uptime_24h_pct !== null ? Math.max(0, Math.min(100, b.uptime_24h_pct)) : 0;
+        const bar = mk("div", "uptime-bar");
+        const fill = mk("div", "uptime-fill" + (up < 90 ? " err" : up < 99 ? " warn" : ""));
+        fill.style.width = (b.uptime_24h_pct !== null ? up : 0) + "%";
+        bar.appendChild(fill);
+        card.appendChild(bar);
+
         card.appendChild(kv("24h Uptime", b.uptime_24h_pct !== null ? b.uptime_24h_pct.toFixed(2) + "%" : "—"));
+        card.appendChild(kv("Age", b.age_seconds !== null ? b.age_seconds + "s" : "—"));
         card.appendChild(kv("24h Runs (OK/Err)", b.runs_24h.ok_runs + " / " + b.runs_24h.error_runs));
         const pollInterval = b.poller && b.poller.intervalMs ? Math.round(b.poller.intervalMs / 1000) + "s" : "—";
-        card.appendChild(kv("Poll Interval", pollInterval + (b.poller && b.poller.running ? " (running)" : "")));
+        card.appendChild(kv("Poll Interval", pollInterval + (b.poller && b.poller.running ? " · active" : "")));
         card.appendChild(kv("Failures", String(b.consecutive_failures)));
         if (b.last_error) card.appendChild(mk("div", "err-msg", b.last_error));
         grid.appendChild(card);
@@ -484,25 +625,25 @@ function renderStatusHtml(): string {
         const td = mk("td", "", "No scrape runs recorded yet.");
         td.colSpan = 7;
         td.style.textAlign = "center";
-        td.style.color = "#7f91ac";
+        td.style.color = "var(--text-muted)";
         tr.appendChild(td);
         tbody.appendChild(tr);
         return;
       }
       runs.forEach((r) => {
         const tr = mk("tr");
-        tr.appendChild(mk("td", "", (r.started_at || "").replace("T", " ").slice(0, 19)));
-        tr.appendChild(mk("td", "", (r.bank_code || "").toUpperCase()));
-        tr.appendChild(mk("td", "", r.trigger_source || ""));
+        tr.appendChild(mk("td", "mono-cell", (r.started_at || "").replace("T", " ").slice(0, 19)));
+        tr.appendChild(mk("td", "mono-cell", (r.bank_code || "").toUpperCase()));
+        tr.appendChild(mk("td", "mono-cell", r.trigger_source || ""));
         tr.appendChild(mk("td", r.status === "error" ? "st-err" : "st-ok", r.status || ""));
-        tr.appendChild(mk("td", "", r.http_status !== null ? String(r.http_status) : "—"));
-        tr.appendChild(mk("td", "", String(r.rates_count ?? 0)));
+        tr.appendChild(mk("td", "mono-cell", r.http_status !== null ? String(r.http_status) : "—"));
+        tr.appendChild(mk("td", "mono-cell", String(r.rates_count ?? 0)));
         tr.appendChild(mk("td", "", r.error_message || r.error_reason || "—"));
         tbody.appendChild(tr);
       });
     }
     load().catch((err) => {
-      document.getElementById("overall-pill").textContent = "error";
+      document.getElementById("overall-text").textContent = "error";
       document.getElementById("overall-pill").className = "pill err";
       document.getElementById("market-label").textContent = String(err);
     });
