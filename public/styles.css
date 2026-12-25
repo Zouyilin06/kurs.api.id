@@ -1924,6 +1924,11 @@ tr[tabindex]:focus-visible,
 
   .command-row {
     width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .command-row-scroll {
+    flex-wrap: nowrap;
   }
 
   .card {

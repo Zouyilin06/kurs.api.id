@@ -856,6 +856,16 @@
     $("hero-offset-sub").innerHTML = bankMeta.hasAppOffset
       ? `Website + <strong id="hero-offset-display" class="mono">${state.offsetIdr > 0 ? `+${state.offsetIdr}` : String(state.offsetIdr)}</strong> IDR`
       : `Direct ${escapeHtml(bankMeta.primaryTierLabel)} quote (no app offset)`;
+    $("offset-label-text").textContent = bankMeta.hasAppOffset
+      ? "myBCA Est. Offset"
+      : `${bankMeta.shortName} Offset`;
+    const alertBasisEl = $("alert-basis");
+    if (alertBasisEl && alertBasisEl.options.length >= 2) {
+      alertBasisEl.options[0].textContent = bankMeta.hasAppOffset
+        ? "Est. myBCA Sell"
+        : bankMeta.offsetLabel;
+      alertBasisEl.options[1].textContent = `${bankMeta.shortName} ${bankMeta.primaryTierLabel} Sell`;
+    }
     $("board-bank-title").textContent = bankMeta.shortName;
     $("converter-bank-sub").textContent = `Instant calculation from loaded ${bankMeta.shortName} rates`;
     $("offset-group").classList.toggle("is-muted", !bankMeta.hasAppOffset);
@@ -959,7 +969,7 @@
       emptyEl.classList.remove("hidden", "is-inline-note");
       statsEl.textContent = state.historyLoading
         ? "Loading history…"
-        : "No snapshots recorded for this range yet";
+        : `No ${getBankMeta(state.bank).shortName} snapshots recorded for ${state.chartRange} yet`;
       return;
     }
 
